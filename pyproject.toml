@@ -1,0 +1,19 @@
+[build-system]
+requires = ["setuptools"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "ipod-companion"
+version = "0.1.0"
+description = "A GNOME app that opens when an iPod is connected and shows what is on it"
+requires-python = ">=3.11"
+dependencies = ["PyGObject"]
+
+[project.scripts]
+ipod-companion = "ipod_companion.main:main"
+
+[tool.setuptools]
+packages = ["ipod_companion"]
+
+[tool.setuptools.package-data]
+ipod_companion = ["style.css"]

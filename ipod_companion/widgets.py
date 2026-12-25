@@ -1,0 +1,154 @@
+from gi.repository import Adw, Gdk, GLib, GObject, Gtk, Pango
+
+GAP = 2           # between the parts of the bar
+SLIVER = 3        # the least a part gets, so a small one can still be seen
+LABELED = 0.15    # parts smaller than this have no room for their size
+
+
+def number(n):
+    return f"{n:n}"  # grouped like in the user's language, as GLib does with sizes
+
+
+def plural(n, one, many):
+    return f"{number(n)} {one if n == 1 else many}"
+
+
+class StorageBar(Gtk.Widget):
+    """One bar for the whole disk, split by kind of content. The empty end is free space."""
+
+    __gsignals__ = {"hovered": (GObject.SignalFlags.RUN_FIRST, None, (str,))}
+
+    def __init__(self):
+        super().__init__(css_classes=["storage-bar"], overflow=Gtk.Overflow.HIDDEN,
+                         accessible_role=Gtk.AccessibleRole.IMG)
+        self.parts = []  # (key, bytes, widget)
+        self.connect("destroy", lambda *_: self._clear())
+
+    def _clear(self):
+        for _, _, widget in self.parts:
+            widget.unparent()
+        self.parts = []
+
+    def set_parts(self, parts):
+        """parts: (key, title, bytes) from left to right"""
+        self._clear()
+        total = sum(size for _, _, size in parts) or 1
+        described = []
+        for key, title, size in parts:
+            if size <= 0:
+                continue
+            text = f"{title}: {GLib.format_size(size)} ({percent(size / total)})"
+            described.append(text)
+            box = Gtk.Box(css_classes=["storage-part", key], tooltip_text=text, overflow=Gtk.Overflow.HIDDEN)
+            if size / total >= LABELED:
+                box.append(Gtk.Label(label=GLib.format_size(size), ellipsize=Pango.EllipsizeMode.END,
+                                     css_classes=["caption-heading", "numeric"]))
+            motion = Gtk.EventControllerMotion()
+            motion.connect("enter", lambda *_a, k=key: self.emit("hovered", k))
+            motion.connect("leave", lambda *_: self.emit("hovered", ""))
+            box.add_controller(motion)
+            box.set_parent(self)
+            self.parts.append((key, size, box))
+        self.update_property([Gtk.AccessibleProperty.LABEL], ["Storage: " + ", ".join(described)])
+        self.queue_resize()
+
+    def highlight(self, key):
+        for part, _, widget in self.parts:
+            if key and part != key:
+                widget.add_css_class("faded")
+            else:
+                widget.remove_css_class("faded")
+
+    def do_get_request_mode(self):
+        return Gtk.SizeRequestMode.CONSTANT_SIZE
+
+    def do_measure(self, orientation, _for_size):
+        for _, _, widget in self.parts:  # GTK wants every child measured before it is placed
+            widget.measure(orientation, -1)
+        return (28, 28, -1, -1) if orientation == Gtk.Orientation.VERTICAL else (120, 480, -1, -1)
+
+    def do_size_allocate(self, width, height, _baseline):
+        if not self.parts:
+            return
+        room = width - GAP * (len(self.parts) - 1)
+        total = sum(size for _, size, _ in self.parts)
+        widths = [max(SLIVER, int(room * size / total)) for _, size, _ in self.parts]
+        widest = widths.index(max(widths))
+        widths[widest] += room - sum(widths)
+        x = 0
+        for (_, _, widget), part in zip(self.parts, widths):
+            area = Gdk.Rectangle()
+            area.x, area.y, area.width, area.height = x, 0, part, height
+            widget.size_allocate(area, -1)
+            x += part + GAP
+
+
+def percent(share):
+    if share <= 0:
+        return "0%"
+    return "under 1%" if share < 0.01 else f"{share:.0%}"
+
+
+class Tile(Gtk.Box):
+    """A number and what it counts."""
+
+    def __init__(self, value, caption):
+        super().__init__(orientation=Gtk.Orientation.VERTICAL, css_classes=["card", "tile"], hexpand=True)
+        self.append(Gtk.Label(label=value, css_classes=["title-2", "numeric"]))
+        self.append(Gtk.Label(label=caption, css_classes=["caption", "dim-label"]))
+
+
+class IpodPicture(Gtk.Box):
+    """A small iPod: the screen shows how full it is."""
+
+    def __init__(self):
+        super().__init__(orientation=Gtk.Orientation.VERTICAL, spacing=12, css_classes=["ipod"],
+                         halign=Gtk.Align.CENTER, valign=Gtk.Align.CENTER,
+                         accessible_role=Gtk.AccessibleRole.PRESENTATION)
+        screen = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, css_classes=["ipod-screen"])
+        screen.append(Gtk.Image(icon_name="audio-x-generic-symbolic", pixel_size=30, vexpand=True))
+        self.level = Gtk.ProgressBar()
+        screen.append(self.level)
+        self.append(screen)
+
+        wheel = Gtk.CenterBox(orientation=Gtk.Orientation.VERTICAL, css_classes=["ipod-wheel"],
+                              halign=Gtk.Align.CENTER)
+        wheel.set_start_widget(Gtk.Label(label="MENU"))
+        middle = Gtk.CenterBox()
+        middle.set_start_widget(self._mark("media-skip-backward-symbolic"))
+        middle.set_center_widget(Gtk.Box(css_classes=["ipod-button"], halign=Gtk.Align.CENTER,
+                                         valign=Gtk.Align.CENTER))
+        middle.set_end_widget(self._mark("media-skip-forward-symbolic"))
+        wheel.set_center_widget(middle)
+        wheel.set_end_widget(self._mark("media-playback-start-symbolic"))
+        self.append(wheel)
+
+    @staticmethod
+    def _mark(icon):
+        return Gtk.Image(icon_name=icon, pixel_size=9)
+
+    def set_level(self, share):
+        self.level.set_fraction(share)
+
+
+class Ranking(Gtk.Grid):
+    """Names with a bar for how much each has."""
+
+    def __init__(self, rows, unit):
+        super().__init__(row_spacing=10, column_spacing=12, css_classes=["ranking"])
+        most = max((n for _, n in rows), default=1)
+        for i, (name, n) in enumerate(rows):
+            self.attach(Gtk.Label(label=name, xalign=0, ellipsize=Pango.EllipsizeMode.END, width_chars=16,
+                                  max_width_chars=22, tooltip_text=name), 0, i, 1, 1)
+            bar = Gtk.ProgressBar(fraction=n / most, hexpand=True, valign=Gtk.Align.CENTER,
+                                  accessible_role=Gtk.AccessibleRole.PRESENTATION)
+            self.attach(bar, 1, i, 1, 1)
+            self.attach(Gtk.Label(label=number(n), xalign=1, tooltip_text=f"{number(n)} {unit}",
+                                  css_classes=["numeric", "dim-label"]), 2, i, 1, 1)
+
+
+def chips(names):
+    box = Adw.WrapBox(child_spacing=8, line_spacing=8)
+    for name in names:
+        box.append(Gtk.Label(label=name, css_classes=["chip"]))
+    return box

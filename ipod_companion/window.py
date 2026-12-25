@@ -1,0 +1,472 @@
+import threading
+import traceback
+
+from gi.repository import Adw, Gdk, Gio, GLib, Gtk
+
+from . import APP_ID, device
+from .models import feature_names
+from .report import gather
+from .storage import ART, MEDIA, MUSIC, ORDER, OTHER, SYSTEM, THEMES, TITLES
+from .widgets import IpodPicture, Ranking, StorageBar, Tile, chips, number, percent, plural
+
+POLL = 2             # seconds; only while waiting for something GIO doesn't announce
+PATIENCE = 40        # how long an iPod may take to show its disk (Rockbox needs about 15 seconds)
+AUTOMOUNT = 8        # how long GNOME may take to open it before offering to
+# Rockbox 4.0 doesn't tell the card to finish saving when it is ejected
+SETTLE = 30
+
+FILE_SYSTEMS = {"vfat": "FAT32", "msdos": "FAT", "exfat": "exFAT", "hfsplus": "HFS+", "hfs": "HFS"}
+
+
+class Window(Adw.ApplicationWindow):
+    def __init__(self, app, monitor, demo=None):
+        super().__init__(application=app, title="iPod Companion", default_width=760, default_height=820,
+                         width_request=360, height_request=300)
+        self.monitor = monitor
+        self.demo = demo            # stands in for a connected iPod, for development
+        self.found = None
+        self.report = None
+        self._job = 0               # the current read; older ones are thrown away
+        self._waited = 0
+        self._poll = 0
+        self._ejecting = False
+        self._ejected = False
+        self._settle = 0
+        self._settle_timer = 0
+
+        self.toasts = Adw.ToastOverlay()
+        self.set_content(self.toasts)
+        view = Adw.ToolbarView()
+        self.toasts.set_child(view)
+
+        header = Adw.HeaderBar()
+        self.files_button = Gtk.Button(icon_name="folder-open-symbolic", tooltip_text="Open in Files",
+                                       action_name="win.files")
+        header.pack_start(self.files_button)
+        menu = Gio.Menu()
+        menu.append("Read Again", "win.refresh")
+        about = Gio.Menu()
+        about.append("Keyboard Shortcuts", "app.shortcuts")
+        about.append("About iPod Companion", "app.about")
+        menu.append_section(None, about)
+        header.pack_end(Gtk.MenuButton(icon_name="open-menu-symbolic", menu_model=menu, primary=True,
+                                       tooltip_text="Main Menu"))
+        self.eject_button = Gtk.Button(icon_name="media-eject-symbolic", tooltip_text="Eject",
+                                       action_name="win.eject")
+        header.pack_end(self.eject_button)
+        view.add_top_bar(header)
+        self.banner = Adw.Banner()
+        view.add_top_bar(self.banner)
+
+        self.probe = Gtk.Box(css_classes=["accent-probe"])
+        view.add_bottom_bar(self.probe)
+        self.stack = Gtk.Stack(transition_type=Gtk.StackTransitionType.CROSSFADE, vexpand=True)
+        view.set_content(self.stack)
+        self.status = Adw.StatusPage()
+        self.stack.add_named(self.status, "status")
+        self.overview = Gtk.ScrolledWindow(hscrollbar_policy=Gtk.PolicyType.NEVER)
+        self.stack.add_named(self.overview, "overview")
+
+        for name, callback in (("refresh", self._refresh), ("files", self._open_files),
+                               ("eject", self._eject), ("mount", self._mount)):
+            action = Gio.SimpleAction.new(name, None)
+            action.connect("activate", callback)
+            self.add_action(action)
+
+        style = Adw.StyleManager.get_default()
+        self._handlers = [(style, style.connect("notify::dark", self._sync_style)),
+                          (style, style.connect("notify::accent-color", self._sync_style))]
+        self._sync_style(style)
+        for signal in ("mount-added", "mount-removed", "volume-added", "volume-removed",
+                       "drive-connected", "drive-disconnected"):
+            self._handlers.append((monitor, monitor.connect(signal, lambda *_: self.sync())))
+        self.connect("close-request", self._on_close)
+        self.sync()
+
+    def _on_close(self, *_):
+        for source, handler in self._handlers:
+            source.disconnect(handler)
+        self._handlers = []
+        self._stop_waiting()
+        self._stop_settling()
+        self._job += 1
+        return False
+
+    def _sync_style(self, style, *_):
+        # with a blue accent the music is blue, so the covers get another color. Asked
+        # from the style sheet, because an accent can also be set there.
+        accent = self.probe.get_color()
+        for name, wanted in (("dark", style.get_dark()), ("cool-accent", accent.blue > accent.red)):
+            (self.add_css_class if wanted else self.remove_css_class)(name)
+
+    # ---- which iPod, and what state it is in
+
+    def sync(self):
+        found = self.demo or device.find()
+        if found and found.root:
+            self._stop_waiting()
+            self._stop_settling()
+            self._ejected = False
+            if not self.found or (found.root, found.usb.path) != (self.found.root, self.found.usb.path):
+                self.found, self.report = found, None
+                self._read()
+            return
+        self.found = self.report = None
+        self._job += 1
+        if found:
+            if self._ejected or self._ejecting:
+                self._show_ejected()
+            elif self._waited < AUTOMOUNT:
+                self._show_connecting()
+            else:
+                self._show_status("drive-harddisk-usb-symbolic", "Your iPod Isn’t Open",
+                                  "Open it to see what’s on it.", ("Open iPod", "win.mount"))
+            self._wait()
+        elif device.is_plugged_in():
+            if self._ejected or self._ejecting:
+                self._show_ejected()
+            elif self._waited < PATIENCE:
+                self._show_connecting()
+            else:
+                self._show_status("drive-harddisk-usb-symbolic", "No Disk on Your iPod",
+                                  "It is connected, but it doesn’t show its disk. Unplug it and connect it again.")
+            self._wait()
+        else:
+            self._stop_waiting()
+            self._stop_settling()
+            self._ejected = False
+            self._show_status(APP_ID + "-symbolic", "No iPod Connected",
+                              "Connect your iPod with its USB cable.")
+
+    def _wait(self):
+        if not self._poll:
+            self._poll = GLib.timeout_add_seconds(POLL, self._on_poll)
+
+    def _stop_waiting(self):
+        self._waited = 0
+        if self._poll:
+            GLib.source_remove(self._poll)
+            self._poll = 0
+
+    def _on_poll(self):
+        self._waited += POLL
+        self.sync()
+        return bool(self._poll)
+
+    # ---- pages
+
+    def _show_status(self, icon, title, description="", button=None):
+        self._set_actions(False)
+        self.banner.set_revealed(False)
+        self.status.set_paintable(None)
+        self.status.set_icon_name(icon)
+        self.status.set_title(title)
+        self.status.set_description(description)
+        self.status.set_child(Gtk.Button(label=button[0], action_name=button[1], halign=Gtk.Align.CENTER,
+                                         css_classes=["pill", "suggested-action"]) if button else None)
+        self.lookup_action("mount").set_enabled(bool(button))
+        self.stack.set_visible_child_name("status")
+
+    def _show_busy(self, title, description=""):
+        self._show_status(None, title, description)
+        self.status.set_paintable(Adw.SpinnerPaintable(widget=self.status))
+
+    def _show_connecting(self):
+        self._show_busy("Connecting to Your iPod…", "This can take a few seconds.")
+
+    def _show_ejected(self):
+        if self._settle > 0:
+            self._show_busy("Finishing Up…", f"Keep your iPod connected for {self._settle} more "
+                                             f"second{'' if self._settle == 1 else 's'}.")
+        else:
+            self._show_status("object-select-symbolic", "You Can Unplug Your iPod")
+
+    def _set_actions(self, enabled):
+        for name in ("refresh", "files", "eject"):
+            self.lookup_action(name).set_enabled(enabled)
+        self.files_button.set_visible(enabled)
+        self.eject_button.set_visible(enabled)
+
+    # ---- reading
+
+    def _read(self):
+        self._job += 1
+        job, found = self._job, self.found
+        if not self.report:
+            self._show_busy("Reading Your iPod…")
+        self.lookup_action("refresh").set_enabled(False)
+
+        def work():
+            try:
+                report, error = gather(found, lambda: job != self._job), None
+            except Exception as e:  # an odd file must not leave the window waiting forever
+                report, error = None, getattr(e, "strerror", None) or str(e) or type(e).__name__
+                if not isinstance(e, OSError):
+                    traceback.print_exc()
+            GLib.idle_add(done, report, error)
+
+        def done(report, error):
+            if job != self._job:
+                return
+            if report:
+                self.report = report
+                self._show_report(report)
+            else:
+                self._show_status("dialog-warning-symbolic", "Your iPod Can’t Be Read",
+                                  GLib.markup_escape_text(error or ""), None)
+                self.lookup_action("refresh").set_enabled(True)
+
+        threading.Thread(target=work, daemon=True).start()
+
+    def _refresh(self, *_):
+        found = self.demo or device.find()
+        if self.found and found and found.root == self.found.root:
+            self.found = found
+            self._read()
+
+    def _show_report(self, r):
+        position = self.overview.get_vadjustment().get_value()
+        page = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=30,
+                       margin_top=18, margin_bottom=36, margin_start=12, margin_end=12)
+        page.append(self._hero(r))
+        page.append(self._storage(r))
+        for section in (self._music(r), self._features(r), self._about_ipod(r)):
+            if section:
+                page.append(section)
+        self.overview.set_child(Adw.Clamp(maximum_size=720, child=page))
+        GLib.idle_add(lambda: self.overview.get_vadjustment().set_value(position))
+
+        self._sync_style(Adw.StyleManager.get_default())
+        self._set_actions(True)
+        if r.found.usb.may_stall:
+            self.banner.set_title("Copying to and from Rockbox may stall: transfers aren’t limited to "
+                                  f"{device.SAFE_REQUEST_KB} KB")
+        elif r.found.readonly:
+            self.banner.set_title("Your iPod can only be read. Its file system may need a repair.")
+        self.banner.set_revealed(r.found.usb.may_stall or r.found.readonly)
+        self.stack.set_visible_child_name("overview")
+
+    def _hero(self, r):
+        used = r.usage.total - r.usage.free
+        box = Adw.WrapBox(child_spacing=30, line_spacing=18, align=0.5, margin_top=6, vexpand=False)
+        picture = IpodPicture()
+        picture.set_level(used / r.usage.total if r.usage.total else 0)
+        box.append(picture)
+
+        text = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6, valign=Gtk.Align.CENTER)
+        text.append(Gtk.Label(label=r.name, xalign=0, wrap=True, css_classes=["title-1"]))
+        details = ", ".join(x for x in (r.model.generation, r.model.year) if x)
+        text.append(Gtk.Label(label=f"{r.model.name} · {details}" if details else r.model.name, xalign=0, wrap=True,
+                              css_classes=["dim-label"]))
+        badges = Gtk.Box(spacing=6, margin_top=4)
+        if r.rockbox:
+            badges.append(Gtk.Label(label=f"Rockbox {r.rockbox.version}", css_classes=["badge"]))
+        if not r.found.usb.rockbox_mode:
+            badges.append(Gtk.Label(label="Apple Disk Mode", css_classes=["badge"]))
+        text.append(badges)
+        text.append(Gtk.Label(label=f"{GLib.format_size(r.usage.free)} free", xalign=0, margin_top=10,
+                              css_classes=["title-2", "numeric"]))
+        text.append(Gtk.Label(label=f"of {GLib.format_size(r.usage.total)}", xalign=0, css_classes=["dim-label"]))
+        box.append(text)
+        return box
+
+    def _storage(self, r):
+        usage = r.usage
+        songs = sum(n for _, n, _ in usage.formats)
+        notes = {
+            MUSIC: plural(songs, "song", "songs"),
+            ART: plural(usage.files[ART], "cover", "covers"),
+            MEDIA: plural(usage.files[MEDIA], "file", "files"),
+            THEMES: "What Rockbox can look like",
+            SYSTEM: "Rockbox and iPod software" if r.rockbox else "iPod software",
+            OTHER: plural(usage.files[OTHER], "file", "files"),
+        }
+        group = Adw.PreferencesGroup(title="Storage")
+        bar = StorageBar()
+        bar.set_parts([(kind, TITLES[kind], usage.sizes[kind]) for kind in ORDER] + [("free", "Free Space", usage.free)])
+        rows = {}
+
+        def point(key):
+            bar.highlight(key)
+            for kind, row in rows.items():
+                (row.add_css_class if kind == key else row.remove_css_class)("pointed")
+
+        holder = Gtk.Box(css_classes=["storage-box"])
+        bar.set_hexpand(True)
+        holder.append(bar)
+        group.add(Adw.PreferencesRow(child=holder, activatable=False, focusable=False))
+        for kind in (*ORDER, "free"):
+            size = usage.free if kind == "free" else usage.sizes[kind]
+            if not size:
+                continue
+            row = Adw.ActionRow(title=TITLES.get(kind, "Free Space"), subtitle=notes.get(kind, ""))
+            row.add_prefix(Gtk.Box(css_classes=["swatch", kind], valign=Gtk.Align.CENTER))
+            row.add_suffix(Gtk.Label(label=percent(size / usage.total), css_classes=["dim-label", "numeric"]))
+            row.add_suffix(Gtk.Label(label=GLib.format_size(size), css_classes=["numeric"], width_chars=9, xalign=1))
+            motion = Gtk.EventControllerMotion()
+            motion.connect("enter", lambda *_a, k=kind: point(k))
+            motion.connect("leave", lambda *_: point(""))
+            row.add_controller(motion)
+            rows[kind] = row
+            group.add(row)
+        bar.connect("hovered", lambda _bar, key: point(key))
+        return group
+
+    def _music(self, r):
+        songs = sum(n for _, n, _ in r.usage.formats)
+        if not songs:
+            return None
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
+        group = Adw.PreferencesGroup(title="Music")
+        box.append(group)
+        tiles = [(number(songs), "Songs")]
+        if r.library:
+            hours, minutes = r.library.seconds // 3600, r.library.seconds // 60 % 60
+            tiles += [(number(r.library.albums), "Albums"), (number(r.library.artists), "Artists"),
+                      (f"{number(hours)} h {minutes} min" if hours else f"{minutes} min", "Playing Time")]
+            flow = Gtk.FlowBox(selection_mode=Gtk.SelectionMode.NONE, homogeneous=True, column_spacing=12,
+                               row_spacing=12, min_children_per_line=2, max_children_per_line=4)
+            for value, caption in tiles:
+                flow.append(Gtk.FlowBoxChild(child=Tile(value, caption), focusable=False, css_classes=["plain"]))
+            group.add(flow)
+
+        details = Adw.PreferencesGroup()
+        if r.last_song:
+            title, artist = r.last_song
+            row = Adw.ActionRow(title="Last Played", subtitle=f"{title} — {artist}" if artist else title,
+                                use_markup=False, css_classes=["property"])
+            row.add_prefix(Gtk.Image(icon_name="media-playback-start-symbolic"))
+            details.add(row)
+        for name, count, size in r.usage.formats:
+            row = Adw.ActionRow(title=name, subtitle=plural(count, "song", "songs"))
+            row.add_prefix(Gtk.Image(icon_name="audio-x-generic-symbolic"))
+            row.add_suffix(Gtk.Label(label=GLib.format_size(size), css_classes=["numeric"]))
+            details.add(row)
+        box.append(details)
+
+        if r.library and len(r.library.top_artists) > 1:
+            artists = Adw.PreferencesGroup(title="Artists with the Most Songs", margin_top=18)
+            artists.add(Adw.PreferencesRow(child=Ranking(r.library.top_artists, "songs"),
+                                           activatable=False, focusable=False))
+            box.append(artists)
+        return box
+
+    def _features(self, r):
+        names = feature_names(r.rockbox.features) if r.rockbox else []
+        if not names:
+            return None
+        group = Adw.PreferencesGroup(title="Features")
+        group.add(chips(names))
+        return group
+
+    def _about_ipod(self, r):
+        usb = r.found.usb
+        group = Adw.PreferencesGroup(title="About This iPod")
+        library = ""
+        if r.library:
+            missing = sum(n for _, n, _ in r.usage.formats) - r.library.songs
+            library = ("Up to date" if missing == 0 else
+                       "Out of date. On the iPod, choose Settings → General Settings → Database → Update Now.")
+        facts = [
+            ("Display", r.model.display),
+            ("Audio Chip", r.model.audio),
+            ("Memory", f"{r.rockbox.memory_mb} MB" if r.rockbox and r.rockbox.memory_mb else ""),
+            ("Storage", " · ".join(x for x in (
+                "iFlash adapter with a memory card" if "iflash" in usb.disk_model.lower() else usb.disk_model,
+                GLib.format_size(usb.disk_size) if usb.disk_size else "") if x)),
+            ("File System", FILE_SYSTEMS.get(r.found.file_system, r.found.file_system)),
+            ("Rockbox Theme", r.rockbox.theme if r.rockbox else ""),
+            ("Rockbox Music Library", library),
+            ("Connection", "USB 2.0" + (f", transfers limited to {usb.request_kb} KB so Rockbox doesn’t stall"
+                                        if usb.rockbox_mode and not usb.may_stall else "")
+             if usb.speed >= 480 else "USB 1.1, slow: try another port or cable" if usb.speed else ""),
+            ("Serial Number", usb.serial),
+        ]
+        for title, value in facts:
+            if value:
+                group.add(Adw.ActionRow(title=title, subtitle=value, use_markup=False, subtitle_selectable=True,
+                                        css_classes=["property"]))
+        return group
+
+    # ---- actions
+
+    def toast(self, text):
+        self.toasts.add_toast(Adw.Toast(title=text, use_markup=False))
+
+    def _open_files(self, *_):
+        if self.found:
+            Gtk.FileLauncher(file=Gio.File.new_for_path(self.found.root)).launch(self, None, None)
+
+    def _mount(self, *_):
+        found = device.find()
+        for volume in self.monitor.get_volumes():
+            if found and volume.get_identifier("unix-device") == found.partition:
+                self._waited = 0
+                self._show_connecting()
+                volume.mount(Gio.MountMountFlags.NONE, Gtk.MountOperation(parent=self), None, self._on_mounted)
+                return
+        self.toast("Your iPod can’t be opened. Unplug it and connect it again.")
+
+    def _on_mounted(self, volume, result):
+        try:
+            volume.mount_finish(result)
+        except GLib.Error as e:
+            if not e.matches(Gio.io_error_quark(), Gio.IOErrorEnum.FAILED_HANDLED):
+                self.toast(e.message)
+        self.sync()
+
+    def _eject(self, *_):
+        if not self.found or self.demo:
+            return
+        mount = next((m for m in self.monitor.get_mounts()
+                      if m.get_root().get_path() == self.found.root), None)
+        if not mount:
+            self.toast("Eject it from Files")
+            return
+        self._job += 1  # stop reading, or the iPod stays in use
+        self._settle = SETTLE if self.found.usb.rockbox_mode else 0
+        self._ejecting = True
+        self.lookup_action("eject").set_enabled(False)
+        operation = Gtk.MountOperation(parent=self)
+        if mount.can_eject():
+            mount.eject_with_operation(Gio.MountUnmountFlags.NONE, operation, None, self._on_ejected, True)
+        else:
+            mount.unmount_with_operation(Gio.MountUnmountFlags.NONE, operation, None, self._on_ejected, False)
+
+    def _on_ejected(self, mount, result, ejected):
+        self._ejecting = False
+        try:
+            (mount.eject_with_operation_finish if ejected else mount.unmount_with_operation_finish)(result)
+        except GLib.Error as e:
+            self.lookup_action("eject").set_enabled(True)
+            self.lookup_action("refresh").set_enabled(True)
+            if not e.matches(Gio.io_error_quark(), Gio.IOErrorEnum.FAILED_HANDLED):
+                self.toast(e.message)
+            return
+        self._ejected = True
+        if self._settle and not self._settle_timer:
+            self._settle_timer = GLib.timeout_add_seconds(1, self._on_settle)
+        self.sync()
+
+    def _on_settle(self):
+        self._settle -= 1
+        if self._ejected:
+            self._show_ejected()
+        if self._settle > 0 and self._ejected:
+            return True
+        self._settle_timer = 0
+        return False
+
+    def _stop_settling(self):
+        self._settle = 0
+        if self._settle_timer:
+            GLib.source_remove(self._settle_timer)
+            self._settle_timer = 0
+
+
+def load_css():
+    from importlib import resources
+    provider = Gtk.CssProvider()
+    provider.load_from_string(resources.files(__package__).joinpath("style.css").read_text(encoding="utf-8"))
+    Gtk.StyleContext.add_provider_for_display(Gdk.Display.get_default(), provider,
+                                              Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)

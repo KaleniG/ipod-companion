@@ -1,0 +1,112 @@
+import locale
+import os
+import sys
+
+import gi
+
+gi.require_version("Gtk", "4.0")
+gi.require_version("Adw", "1")
+
+from gi.repository import Adw, Gio, GLib, Gtk  # noqa: E402
+
+from . import APP_ID, __version__, device  # noqa: E402
+from .window import Window, load_css  # noqa: E402
+
+SHORTCUTS = [
+    ("Read Again", "F5 <Control>r"),
+    ("Open in Files", "<Control>o"),
+    ("Eject", "<Control>e"),
+    ("Keyboard Shortcuts", "<Control>question"),
+    ("Close Window", "<Control>w"),
+    ("Quit", "<Control>q"),
+]
+
+
+class Application(Adw.Application):
+    def __init__(self):
+        super().__init__(application_id=APP_ID, flags=Gio.ApplicationFlags.HANDLES_COMMAND_LINE)
+        self.add_main_option("connected", 0, GLib.OptionFlags.NONE, GLib.OptionArg.NONE,
+                             "Open only if an iPod is connected", None)
+        self.monitor = None
+
+    def do_startup(self):
+        Adw.Application.do_startup(self)
+        GLib.set_application_name("iPod Companion")
+        load_css()
+        self.monitor = Gio.VolumeMonitor.get()
+        # with the window already open, a newly connected iPod brings it to the front
+        self.monitor.connect("mount-added", self._on_mount_added)
+        for name, callback, accels in (
+            ("about", self._about, []),
+            ("shortcuts", self._shortcuts, ["<Control>question"]),
+            ("quit", lambda *_: self.quit(), ["<Control>q"]),
+        ):
+            action = Gio.SimpleAction.new(name, None)
+            action.connect("activate", callback)
+            self.add_action(action)
+            if accels:
+                self.set_accels_for_action(f"app.{name}", accels)
+        self.set_accels_for_action("win.refresh", ["F5", "<Control>r"])
+        self.set_accels_for_action("win.files", ["<Control>o"])
+        self.set_accels_for_action("win.eject", ["<Control>e"])
+        self.set_accels_for_action("window.close", ["<Control>w"])
+
+    def do_command_line(self, command_line):
+        if command_line.get_options_dict().contains("connected") and not device.is_plugged_in():
+            return 0
+        self.activate()
+        return 0
+
+    def do_activate(self):
+        window = self.get_active_window() or Window(self, self.monitor, demo())
+        window.present()
+
+    def _on_mount_added(self, _monitor, mount):
+        window = self.get_active_window()
+        path = mount.get_root().get_path()
+        found = device.find()
+        if window and found and path and found.root == path:
+            window.present()
+
+    def _shortcuts(self, *_):
+        dialog = Adw.ShortcutsDialog()
+        section = Adw.ShortcutsSection(title="General")
+        for title, accelerator in SHORTCUTS:
+            section.add(Adw.ShortcutsItem(title=title, accelerator=accelerator))
+        dialog.add(section)
+        dialog.present(self.get_active_window())
+
+    def _about(self, *_):
+        Adw.AboutDialog(
+            application_name="iPod Companion",
+            application_icon=APP_ID,
+            version=__version__,
+            developer_name="KaleniG",
+            developers=["KaleniG"],
+            website="https://github.com/KaleniG/ipod-companion",
+            comments="See what’s on your iPod as soon as you connect it.\n"
+                     "Not made or endorsed by Apple or the Rockbox project.",
+            license_type=Gtk.License.MIT_X11,
+        ).present(self.get_active_window())
+
+
+def demo():
+    """IPOD_COMPANION_ROOT=/some/copy/of/an/iPod shows that folder as if it were connected."""
+    root = os.environ.get("IPOD_COMPANION_ROOT")
+    if not root:
+        return None
+    usb = device.UsbDevice(path=root, product_id="1209", maker="Rockbox.org", serial="000000000000", speed=480,
+                           disk_model="iFlash-Platform iPod Ada", disk_size=128 * 10**9, sector_size=2048, request_kb=64)
+    return device.Found(usb, "", root.rstrip("/"), "vfat")
+
+
+def main():
+    try:
+        locale.setlocale(locale.LC_ALL, "")
+    except locale.Error:
+        pass  # a language that isn't installed
+    return Application().run(sys.argv)
+
+
+if __name__ == "__main__":
+    sys.exit(main())
