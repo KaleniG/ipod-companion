@@ -4,6 +4,7 @@
   wrapGAppsHook4,
   gobject-introspection,
   gtk4,
+  ffmpeg-headless,
   libadwaita,
 }:
 
@@ -12,7 +13,7 @@ let
 in
 python3Packages.buildPythonApplication {
   pname = "ipod-companion";
-  version = "0.2.0";
+  version = "0.3.0";
   pyproject = true;
 
   # only what the app is made of, so editing the README doesn't rebuild it
@@ -22,19 +23,19 @@ python3Packages.buildPythonApplication {
   };
 
   build-system = [ python3Packages.setuptools ];
-  dependencies = [ python3Packages.pygobject3 ];
+  dependencies = with python3Packages; [ pygobject3 mutagen pillow ];
 
   nativeBuildInputs = [ wrapGAppsHook4 gobject-introspection ];
   buildInputs = [ gtk4 libadwaita ];
 
-  # the parts that read the iPod, on made-up ones
-  nativeCheckInputs = [ python3Packages.unittestCheckHook ];
+  # the parts that read and change the iPod, on made-up ones
+  nativeCheckInputs = [ python3Packages.unittestCheckHook ffmpeg-headless ];
   unittestFlags = [ "-s" "tests" ];
 
   # one wrapper: python's, with the GApps environment
   dontWrapGApps = true;
   preFixup = ''
-    makeWrapperArgs+=("''${gappsWrapperArgs[@]}")
+    makeWrapperArgs+=("''${gappsWrapperArgs[@]}" --prefix PATH : ${lib.makeBinPath [ ffmpeg-headless ]})
   '';
 
   postInstall = ''

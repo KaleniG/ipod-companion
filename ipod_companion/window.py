@@ -4,9 +4,10 @@ import traceback
 
 from gi.repository import Adw, Gdk, Gio, GLib, Gtk
 
-from . import APP_ID, device
+from . import APP_ID, device, music
 from .models import feature_names
 from .report import gather
+from .music_page import MusicPage
 from .storage import ART, MEDIA, MUSIC, ORDER, OTHER, SYSTEM, THEMES, TITLES
 from .themes_page import DATA, ThemesPage
 from .widgets import IpodPicture, Ranking, StorageBar, Tile, chips, number, percent, plural
@@ -36,8 +37,8 @@ class Window(Adw.ApplicationWindow):
         self._ejected = False
         self._settle = 0
         self._settle_timer = 0
-        self.busy = False           # the themes page is changing files
-        self._wanted_themes = None  # to add once the iPod is read
+        self.busy = False           # a page is changing files
+        self._wanted = []           # dropped too early: (page, paths) to add once the iPod is ready
         self._readers = []          # threads
         self.new_theme = None       # chosen, but Rockbox has to restart to show it
 
@@ -78,6 +79,8 @@ class Window(Adw.ApplicationWindow):
         self.stack.add_named(self.status, "status")
         self.overview = Gtk.ScrolledWindow(hscrollbar_policy=Gtk.PolicyType.NEVER)
         self.pages.add_titled_with_icon(self.overview, "overview", "Overview", APP_ID + "-symbolic")
+        self.music = MusicPage(self)
+        self.music_tab = self.pages.add_titled_with_icon(self.music, "music", "Music", "audio-x-generic-symbolic")
         self.themes = ThemesPage(self)
         self.themes_tab = self.pages.add_titled_with_icon(self.themes, "themes", "Themes",
                                                           "applications-graphics-symbolic")
@@ -93,7 +96,7 @@ class Window(Adw.ApplicationWindow):
         self._narrow = False
         self.add_breakpoint(narrow)
 
-        # themes can be dropped anywhere
+        # music and themes can be dropped anywhere
         self.drop_hint = Gtk.Revealer(transition_type=Gtk.RevealerTransitionType.CROSSFADE, can_target=False,
                                       child=Adw.StatusPage(icon_name="folder-download-symbolic",
                                                            title="Drop to Add to Your iPod", css_classes=["drop-hint"]))
@@ -101,7 +104,7 @@ class Window(Adw.ApplicationWindow):
         overlay.add_overlay(self.drop_hint)
         view.set_content(overlay)
         drop = Gtk.DropTarget.new(Gdk.FileList, Gdk.DragAction.COPY)
-        drop.connect("accept", lambda _target, drop: self._takes_themes() and drop.get_formats().contain_gtype(Gdk.FileList))
+        drop.connect("accept", lambda _target, drop: self._takes_files() and drop.get_formats().contain_gtype(Gdk.FileList))
         drop.connect("enter", self._on_drag)
         drop.connect("leave", lambda *_: self.drop_hint.set_reveal_child(False))
         drop.connect("drop", self._on_drop)
@@ -155,14 +158,14 @@ class Window(Adw.ApplicationWindow):
         self.bottom_switcher.set_reveal(tabs and self._narrow)
 
     def _go_to(self, name):
-        if self.stack.get_visible_child_name() == "overview" and (name != "themes" or self.themes_tab.get_visible()):
+        if self.stack.get_visible_child_name() == "overview" and (name == "overview" or self.themes_tab.get_visible()):
             self.pages.set_visible_child_name(name)
 
     def _on_page(self, *_):
         if self.pages.get_visible_child() is self.themes:
             self.themes.show()
 
-    def _takes_themes(self):
+    def _takes_files(self):
         return bool(self.stack.get_visible_child_name() == "overview" and self.themes_tab.get_visible()
                     and self.report and not self.report.found.readonly)
 
@@ -174,24 +177,50 @@ class Window(Adw.ApplicationWindow):
         self.drop_hint.set_reveal_child(False)
         paths = [f.get_path() for f in files.get_files()]
         if not all(paths):
-            self.toast("Download the theme first, then drop the file")
-        return self.add_themes([p for p in paths if p])
+            self.toast("Download it first, then drop the file")
+        return self.add([p for p in paths if p])
 
-    def add_themes(self, paths):
-        if self.stack.get_visible_child_name() != "overview":
-            self._wanted_themes = paths  # until an iPod is connected and read
-            return True
-        self._wanted_themes = None
-        if not paths or not self._takes_themes():
+    def add(self, paths):
+        """Add dropped files: music or themes, whichever they are."""
+        if not paths:
             return False
-        self.pages.set_visible_child_name("themes")
-        self.themes.add(paths)
+        if self.busy:
+            self.toast("Wait until your iPod is done")
+            return False
+        here = self.pages.get_visible_child()
+
+        def work():  # looking into large folders and zips takes a moment
+            kinds = [music.kind(p) for p in paths]
+            GLib.idle_add(sorted_out, kinds)
+
+        def sorted_out(kinds):
+            # what is neither goes to the page being looked at, which explains it
+            neither = "theme" if here is self.themes else "music"
+            for page, kind in ((self.music, "music"), (self.themes, "theme")):
+                found = [p for p, k in zip(paths, kinds) if (k or neither) == kind]
+                if found:
+                    self._wanted.append((page, found))
+            self._add_wanted()
+
+        threading.Thread(target=work, daemon=True).start()
         return True
 
+    def _add_wanted(self):
+        # until an iPod is connected and read, and one after the other
+        while self._wanted and not self.busy and self.stack.get_visible_child_name() == "overview":
+            page, paths = self._wanted.pop(0)
+            if self._takes_files():
+                self.pages.set_visible_child(page)
+                page.add(paths)
+
     def set_busy(self, busy):
+        if busy and not self.busy:
+            self.toasts.dismiss_all()  # their buttons are about how it was before
         self.busy = busy
         for name in ("refresh", "eject"):
             self.lookup_action(name).set_enabled(not busy and bool(self.report))
+        if not busy and self._wanted:
+            GLib.idle_add(self._add_wanted)
 
     # ---- which iPod, and what state it is in
 
@@ -208,6 +237,7 @@ class Window(Adw.ApplicationWindow):
         self.found = self.report = None
         self._job += 1
         self.themes.set_ipod(None)
+        self.music.set_ipod(None)
         if found:
             if self._ejected or self._ejecting:
                 self._show_ejected()
@@ -354,9 +384,11 @@ class Window(Adw.ApplicationWindow):
         self._sync_style(Adw.StyleManager.get_default())
         self._set_actions(True)
         self.set_busy(self.busy)
-        self.themes_tab.set_visible(bool(r.rockbox))
+        for tab in (self.music_tab, self.themes_tab):
+            tab.set_visible(bool(r.rockbox))
         if r.rockbox:
             self.themes.set_ipod(r)
+            self.music.set_ipod(r)
             self._on_page()
         else:
             self.pages.set_visible_child_name("overview")
@@ -368,8 +400,7 @@ class Window(Adw.ApplicationWindow):
         self.banner.set_revealed(r.found.usb.may_stall or r.found.readonly)
         self.stack.set_visible_child_name("overview")
         self._sync_tabs()
-        if self._wanted_themes:
-            self.add_themes(self._wanted_themes)
+        self._add_wanted()
 
     def _hero(self, r):
         used = r.usage.total - r.usage.free

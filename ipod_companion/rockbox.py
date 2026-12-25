@@ -177,3 +177,24 @@ def ipod_name(root):
             return ""
         entry = data.find(b"mhod", entry + 4)
     return ""
+
+
+def songs(root):
+    """(path from the top of the iPod, artist, title, album, seconds) of the songs in Rockbox's database."""
+    base = os.path.join(root, ".rockbox")
+    try:
+        with open(os.path.join(base, "database_idx.tcd"), "rb") as f:
+            data = f.read()
+        if struct.unpack_from("<I", data)[0] != TAGCACHE_MAGIC:
+            return
+        files, artists, titles, albums = (_Tags(base, tag) for tag in (FILENAME, ARTIST, TITLE, ALBUM))
+        width = (TAG_COUNT + 1) * 4
+        for offset in range(24, len(data) - width + 1, width):
+            row = struct.unpack_from(f"<{TAG_COUNT + 1}i", data, offset)
+            if row[TAG_COUNT] & DELETED:
+                continue
+            names = [tags.text(row[tag]) for tags, tag in ((artists, ARTIST), (titles, TITLE), (albums, ALBUM))]
+            path = files.text(row[FILENAME]).replace("/<HDD0>", "", 1).lstrip("/")
+            yield (path, *("" if n == UNTAGGED else n for n in names), row[LENGTH] / 1000)
+    except (OSError, ValueError, struct.error):
+        return

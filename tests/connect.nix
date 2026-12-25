@@ -60,6 +60,41 @@ let
         assert not [f for _, _, names in os.walk(root) for f in names if f.endswith(".part")]
     print("themes ok:", step)
   '';
+  # what was added in the app, on a real FAT32 disk
+  music = pkgs.writeText "music.py" ''
+    import os, sys
+    sys.path.insert(0, "${../.}")
+    from ipod_companion import music
+
+    root = "/run/media/alice/IPOD"
+    found = sorted(os.path.relpath(os.path.join(d, f), root + "/Music")
+                   for d, _, names in os.walk(root + "/Music") for f in names if not d.endswith("Band/Album"))
+    wanted = ["Band/È_É/cover.jpg", "Band/È_É/What (2).flac", "Band/È_É/What.flac", "loose/tape.wav"]
+    assert found == sorted(wanted), found
+    if sys.argv[1] == "added":
+        assert music.updates_itself(root) is False
+        music.set_updates_itself(root, True, running=True)
+    assert music.updates_itself(root)
+    for path in wanted:
+        if path.endswith(".flac"):
+            data, neat = music._embedded(music.read_tags(root + "/Music/" + path)[1])
+            assert neat and music.make_cover(data, 320) is data
+    assert os.path.exists(root + "/" + music.PART) == (sys.argv[1] == "interrupted")
+    print("music ok:", sys.argv[1])
+  '';
+  makeMusic = pkgs.writeShellScript "make-music" ''
+    set -e
+    PATH=${pkgs.lib.makeBinPath [ pkgs.ffmpeg-headless pkgs.coreutils ]}
+    mkdir -p /tmp/music /tmp/loose /tmp/long; cd /tmp
+    ffmpeg -v error -y -f lavfi -i color=red:s=900x900 -frames:v 1 cover.png
+    song() { ffmpeg -v error -y -f lavfi -i "sine=f=$3:d=3" -i cover.png -map 0 -map 1 -c:v copy -disposition:v attached_pic \
+      -metadata title="$2" -metadata artist=Band -metadata album="È/É" "music/$1.flac"; }
+    song 1 What 440; song 2 "What?" 880
+    ffmpeg -v error -y -f lavfi -i sine=d=2 loose/tape.wav
+    ffmpeg -v error -y -f lavfi -i sine=d=600 long/long.wav
+    chmod -R a+rX music loose long
+  '';
+  pythonForMusic = pkgs.python3.withPackages (p: [ p.mutagen p.pillow ]);
   makeTheme = pkgs.writeShellScript "make-theme" ''
     # make-theme NAME [MEGABYTES]: /tmp/NAME.zip
     set -e
@@ -181,6 +216,7 @@ pkgs.testers.runNixOSTest {
         machine.screenshot("6-in-use")
         machine.succeed(MOUNTED, "systemctl stop holder")
         machine.wait_until_fails(MOUNTED, timeout=30)  # GNOME ejects it once the file is closed
+        machine.sleep(4)  # the eject itself comes after closing it, and would hit the next one
         unplug()
         machine.sleep(3)
         machine.succeed(OPEN, "${attach}")
@@ -200,6 +236,7 @@ pkgs.testers.runNixOSTest {
         shown()
         action("eject")
         machine.wait_until_fails(MOUNTED, timeout=30)
+        machine.sleep(4)  # the eject itself comes after closing it, and would hit the next one
         unplug()
         machine.sleep(3)
         machine.succeed("${attach}")
@@ -218,6 +255,34 @@ pkgs.testers.runNixOSTest {
         shown()
         machine.succeed(user("${pkgs.python3}/bin/python3 -B ${themes} interrupted"))
         machine.succeed(user("${pkgs.python3}/bin/python3 -B ${themes} check"))
+
+    with subtest("Adding music"):
+        machine.succeed("${makeMusic}")
+        machine.succeed(user("ipod-companion /tmp/music /tmp/loose"))
+        machine.wait_until_succeeds("test -e /run/media/alice/IPOD/Music/loose/tape.wav", timeout=60)
+        shown()
+        machine.sleep(3)
+        machine.screenshot("6d-music")
+        machine.succeed(user("${pythonForMusic}/bin/python3 -B ${music} added"))
+        machine.succeed(user("ipod-companion /tmp/loose /tmp/music"))  # nothing new
+        machine.sleep(3)
+        shown()
+        machine.screenshot("6e-music-again")
+
+    with subtest("Unplugging it while a song is copied"):
+        machine.succeed(user("ipod-companion /tmp/long"))
+        machine.wait_until_succeeds("test -e /run/media/alice/IPOD/.rockbox/ipod-companion.part", timeout=60)
+        unplug()
+        not_shown()
+        machine.sleep(3)
+        machine.screenshot("6f-pulled-out")
+        machine.succeed("${attach}")
+        shown()
+        machine.succeed(user("${pythonForMusic}/bin/python3 -B ${music} $(test -e /run/media/alice/IPOD/.rockbox/ipod-companion.part && echo interrupted || echo gone)"))
+        machine.succeed(user("ipod-companion /tmp/loose"))
+        machine.wait_until_fails("test -e /run/media/alice/IPOD/.rockbox/ipod-companion.part", timeout=30)
+        shown()
+        machine.succeed(user("${pythonForMusic}/bin/python3 -B ${music} cleaned"))
 
     with subtest("Unplugging it without ejecting"):
         unplug()

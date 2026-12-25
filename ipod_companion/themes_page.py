@@ -7,7 +7,7 @@ import traceback
 from gi.repository import Adw, Gdk, Gio, GLib, Graphene, Gsk, Gtk, Pango
 
 from . import preview, themes
-from .widgets import plural
+from .widgets import BusyCard, drop_card, plural
 
 DATA = os.path.join(GLib.get_user_data_dir(), "ipod-companion")
 SITE = "https://themes.rockbox.org/index.php?target="
@@ -109,8 +109,11 @@ class ThemesPage(Adw.Bin):
 
         self.top = Gtk.Stack(transition_type=Gtk.StackTransitionType.CROSSFADE, vhomogeneous=True)
         box.append(self.top)
-        self.top.add_named(self._make_drop_card(), "drop")
-        self.top.add_named(self._make_busy_card(), "busy")
+        self.top.add_named(drop_card("Drop Themes Here", "Zip files or folders, as many as you like", (
+            ("Choose Files…", None, self._choose_files, []),
+            ("Find Themes", "Open the Rockbox theme site", self._find_themes, ["flat"]))), "drop")
+        self.busy_card = BusyCard()
+        self.top.add_named(self.busy_card, "busy")
 
         self.group = Adw.PreferencesGroup(title="On Your iPod")
         self.flow = Gtk.FlowBox(selection_mode=Gtk.SelectionMode.NONE, homogeneous=True, column_spacing=12,
@@ -126,34 +129,6 @@ class ThemesPage(Adw.Bin):
         self.leftover_row.add_suffix(clean)
         self.leftovers.add(self.leftover_row)
         box.append(self.leftovers)
-
-    def _make_drop_card(self):
-        card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6, css_classes=["drop-card"],
-                       valign=Gtk.Align.CENTER)
-        card.append(Gtk.Image(icon_name="folder-download-symbolic", pixel_size=32, css_classes=["dim-label"],
-                              margin_bottom=4))
-        card.append(Gtk.Label(label="Drop Themes Here", css_classes=["title-4"]))
-        card.append(Gtk.Label(label="Zip files or folders, as many as you like", css_classes=["dim-label"], wrap=True,
-                              justify=Gtk.Justification.CENTER))
-        buttons = Adw.WrapBox(child_spacing=8, line_spacing=8, halign=Gtk.Align.CENTER, align=0.5, margin_top=8)
-        choose = Gtk.Button(label="Choose Files…")
-        choose.connect("clicked", lambda *_: self._choose_files())
-        buttons.append(choose)
-        find = Gtk.Button(label="Find Themes", css_classes=["flat"], tooltip_text="Open the Rockbox theme site")
-        find.connect("clicked", lambda *_: Gtk.UriLauncher(uri=SITE + self.target).launch(self.window, None, None))
-        buttons.append(find)
-        card.append(buttons)
-        return card
-
-    def _make_busy_card(self):
-        card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12, css_classes=["drop-card", "busy"],
-                       valign=Gtk.Align.CENTER)
-        self.busy_label = Gtk.Label(css_classes=["title-4"], wrap=True, justify=Gtk.Justification.CENTER)
-        card.append(self.busy_label)
-        self.busy_bar = Gtk.ProgressBar(halign=Gtk.Align.CENTER, width_request=260)
-        card.append(self.busy_bar)
-        card.append(Gtk.Label(label="Keep your iPod connected", css_classes=["dim-label"]))
-        return card
 
     # ---- reading
 
@@ -192,7 +167,7 @@ class ThemesPage(Adw.Bin):
             try:
                 collection, error = themes.collect(root), None
             except Exception as e:
-                collection, error = None, _explain(e)
+                collection, error = None, explain(e)
             GLib.idle_add(self._show, job, collection, error)
             if not collection:
                 return
@@ -248,12 +223,11 @@ class ThemesPage(Adw.Bin):
 
     def _work(self, title, task, done):
         """Run task(collection, progress) in a thread, then done(result). Problems are shown."""
-        if self.busy or not self.collection:
+        if self.window.busy or not self.collection:
             return
         self.busy = True
         self._job += 1  # no pictures meanwhile, the iPod does one thing at a time
-        self.busy_label.set_label(title)
-        self.busy_bar.set_fraction(0)
+        self.busy_card.start(title)
         self.top.set_visible_child_name("busy")
         self.group.set_sensitive(False)
         self.leftovers.set_sensitive(False)
@@ -263,14 +237,14 @@ class ThemesPage(Adw.Bin):
         def progress(share):
             if share - shown[0] >= 0.01 or share >= 1:
                 shown[0] = share
-                GLib.idle_add(self.busy_bar.set_fraction, min(1, share))
+                GLib.idle_add(self.busy_card.update, share)
 
         def work():
             try:
                 # read again, because the page can still show how it was before the last change
                 result, error = task(themes.collect(root), progress), None
             except Exception as e:
-                result, error = None, _explain(e)
+                result, error = None, explain(e)
             GLib.idle_add(finish, result, error)
 
         def finish(result, error):
@@ -291,7 +265,7 @@ class ThemesPage(Adw.Bin):
 
     def add(self, paths, undo=False):
         """Add dropped files. undo: they are themes that were just removed."""
-        if self.busy:
+        if self.window.busy:
             self.window.toast("Wait until your iPod is done")
             return
         if not self.collection:  # dropped before the themes were read
@@ -313,7 +287,7 @@ class ThemesPage(Adw.Bin):
                     if i + 1 < len(paths):
                         collection = themes.collect(collection.root)
                 except (themes.ThemeError, OSError) as e:
-                    problems.append((os.path.basename(path.rstrip("/")), _explain(e)))
+                    problems.append((os.path.basename(path.rstrip("/")), explain(e)))
                     if isinstance(e, OSError) and not os.path.isdir(os.path.join(collection.root, ".rockbox")):
                         break  # the iPod is gone
             return added, problems, known, files
@@ -351,7 +325,7 @@ class ThemesPage(Adw.Bin):
     def _use_named(self, name):
         def wait():  # the list may still be loading after the theme was added
             theme = self.collection and self.collection.theme(name)
-            if theme and not self.busy:
+            if theme and not self.window.busy:
                 self.use(theme)
             return False
         GLib.timeout_add(300, wait)
@@ -416,6 +390,9 @@ class ThemesPage(Adw.Bin):
         dialog.connect("response", chosen)
         dialog.present(self.window)
 
+    def _find_themes(self):
+        Gtk.UriLauncher(uri=SITE + self.target).launch(self.window, None, None)
+
     def _choose_files(self):
         archives = Gtk.FileFilter(name="Themes")
         for pattern in ("zip", "tar", "tar.gz", "tgz", "tar.xz", "tar.bz2"):
@@ -436,7 +413,7 @@ class ThemesPage(Adw.Bin):
         dialog.open_multiple(self.window, None, chosen)
 
 
-def _explain(error):
+def explain(error):
     if isinstance(error, themes.ThemeError):
         return str(error)
     if isinstance(error, OSError):

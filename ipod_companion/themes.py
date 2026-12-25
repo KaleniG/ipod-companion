@@ -249,7 +249,7 @@ def _mark_current(themes, config):
 
 # ---- writing
 
-def _sync(root):
+def sync(root):
     """Wait until everything is on the iPod."""
     fd = os.open(root, os.O_RDONLY)
     try:
@@ -258,7 +258,7 @@ def _sync(root):
         os.close(fd)
 
 
-def _write(path, data):
+def write_file(path, data):
     """Replace a file in one step, so an unplugged cable never leaves half of one."""
     os.makedirs(os.path.dirname(path), exist_ok=True)
     temporary = path + ".part"
@@ -317,7 +317,7 @@ def remove(collection, theme, archive=None):
     if archive:
         save_copy(collection, theme.files, archive)
     _delete(collection, theme.files - collection.used_by_others(theme))
-    _sync(collection.root)
+    sync(collection.root)
 
 
 def clean_up(collection, folders, archive=None, progress=lambda share: None):
@@ -329,41 +329,55 @@ def clean_up(collection, folders, archive=None, progress=lambda share: None):
         _delete(collection, files, lambda share: progress(0.5 + share / 2))
     else:
         _delete(collection, files, progress)
-    _sync(collection.root)
+    sync(collection.root)
     return size
 
 
 def choose(collection, theme, running):
-    """Make Rockbox start with this theme.
+    """Make Rockbox start with this theme."""
+    change_settings(collection.root, theme.settings, RESET, running)
+
+
+def current_settings(root):
+    """Rockbox's settings, as it finds them the next time it starts."""
+    try:
+        return parse(_read_text(_config_path(root)))
+    except OSError:
+        return {}
+
+
+def change_settings(root, new, forget, running):
+    """Give Rockbox new settings. The ones in forget go back to what Rockbox starts with.
 
     While Rockbox runs (its USB mode) it has the old settings in memory, but it
-    reads them again when it restarts. It offers a restart by itself after the
-    cable is unplugged if its program file changed, so that gets a new date.
+    reads them again when it restarts, see offer_restart.
     """
-    base = _base(collection.root)
-    path = _config_path(collection.root)
-    text = _read_text(path)
-    new = theme.settings
+    path = _config_path(root)
     lines = []
-    for line in text.splitlines():
+    for line in _read_text(path).splitlines():
         name, separator, _ = line.partition(":")
         name = name.strip().lower()
-        if separator and not line.lstrip().startswith("#") and (name in new or name in RESET):
+        if separator and not line.lstrip().startswith("#") and (name in new or name in forget):
             continue
         lines.append(line)
     lines += [f"{name}: {value}" for name, value in new.items()]
     data = "\r\n".join(lines).encode() + b"\r\n"
-    final = os.path.join(base, "config.cfg")
+    final = os.path.join(_base(root), "config.cfg")
     if os.path.exists(final):
-        _write(final + ".old", _read_bytes(final))
-    _write(final, data)
+        write_file(final + ".old", _read_bytes(final))
+    write_file(final, data)
     if path != final:
         os.unlink(path)
     if running:
-        program = os.path.join(base, "rockbox.ipod")
-        if os.path.exists(program):
-            os.utime(program)
-    _sync(collection.root)
+        offer_restart(root)
+    sync(root)
+
+
+def offer_restart(root):
+    """Rockbox offers a restart by itself after the cable is unplugged if its program file changed, so give it a new date."""
+    program = os.path.join(_base(root), "rockbox.ipod")
+    if os.path.exists(program):
+        os.utime(program)
 
 
 # ---- adding
@@ -531,9 +545,9 @@ def install(collection, package, progress=lambda share: None):
                 kept.append(os.path.basename(path))
                 progress((i + 1) / len(order))
                 continue
-            _write(there, data)
+            write_file(there, data)
         else:
-            _write(os.path.join(_base(collection.root), path), data)
+            write_file(os.path.join(_base(collection.root), path), data)
         progress((i + 1) / len(order))
-    _sync(collection.root)
+    sync(collection.root)
     return kept

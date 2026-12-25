@@ -13,6 +13,53 @@ def plural(n, one, many):
     return f"{number(n)} {one if n == 1 else many}"
 
 
+def drop_card(title, subtitle, buttons):
+    """Where things can be dropped. buttons: (label, tooltip or None, callback, css classes)"""
+    card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6, css_classes=["drop-card"], valign=Gtk.Align.CENTER)
+    card.append(Gtk.Image(icon_name="folder-download-symbolic", pixel_size=32, css_classes=["dim-label"],
+                          margin_bottom=4))
+    card.append(Gtk.Label(label=title, css_classes=["title-4"]))
+    card.append(Gtk.Label(label=subtitle, css_classes=["dim-label"], wrap=True, justify=Gtk.Justification.CENTER))
+    row = Adw.WrapBox(child_spacing=8, line_spacing=8, halign=Gtk.Align.CENTER, align=0.5, margin_top=8)
+    for label, tooltip, callback, classes in buttons:
+        button = Gtk.Button(label=label, tooltip_text=tooltip, css_classes=classes)
+        button.connect("clicked", lambda *_, run=callback: run())
+        row.append(button)
+    card.append(row)
+    return card
+
+
+class BusyCard(Gtk.Box):
+    """Shown instead of the drop card while something is written to the iPod."""
+
+    def __init__(self, cancel=None):
+        super().__init__(orientation=Gtk.Orientation.VERTICAL, spacing=12, css_classes=["drop-card", "busy"],
+                         valign=Gtk.Align.CENTER)
+        self._title = Gtk.Label(css_classes=["title-4"], wrap=True, wrap_mode=Pango.WrapMode.WORD_CHAR,
+                                justify=Gtk.Justification.CENTER)
+        self.append(self._title)
+        self._bar = Gtk.ProgressBar(halign=Gtk.Align.CENTER, width_request=260)
+        self.append(self._bar)
+        self._note = Gtk.Label(css_classes=["dim-label", "numeric"], ellipsize=Pango.EllipsizeMode.MIDDLE)
+        self.append(self._note)
+        self._cancel = Gtk.Button(label="Cancel", halign=Gtk.Align.CENTER, visible=bool(cancel))
+        if cancel:
+            def clicked(button):
+                button.set_sensitive(False)
+                cancel()
+            self._cancel.connect("clicked", clicked)
+        self.append(self._cancel)
+
+    def start(self, title):
+        self._title.set_label(title)
+        self._cancel.set_sensitive(True)
+        self.update(0)
+
+    def update(self, share, note="Keep your iPod connected"):
+        self._bar.set_fraction(min(1, share))
+        self._note.set_label(note)
+
+
 class StorageBar(Gtk.Widget):
     """One bar for the whole disk, split by kind of content. The empty end is free space."""
 

@@ -1,7 +1,7 @@
 # iPod Companion
 
 A GTK4 + libadwaita app for GNOME that opens when you connect an iPod, shows
-what is on it and manages its Rockbox themes. Works with iPods running [Rockbox](https://www.rockbox.org)
+what is on it, adds music and manages its Rockbox themes. Works with iPods running [Rockbox](https://www.rockbox.org)
 or Apple's own software.
 
 ## Features
@@ -14,6 +14,9 @@ or Apple's own software.
   with the most songs and the last song you played
 - **About your iPod**: model and generation, display, audio chip, memory, flash
   adapter, file system, Rockbox version, theme and features
+- **Adding music**: drop songs, albums, whole folders or zip files on the
+  window. Covers become ones Rockbox can show, names ones the iPod can store, and
+  songs that are already there are skipped (more below)
 - **Themes**: drop zip files or folders on the window to add them, see what
   each theme looks like, choose one, and remove the ones you don't want. It can
   also clean up what removed themes left behind (more below)
@@ -23,7 +26,7 @@ or Apple's own software.
   out of date, or when copying may stall (see below)
 - Follows your accent color, light and dark style
 
-The app only reads from your iPod, except for what you do in the Themes tab.
+The app only reads from your iPod, except for what you do in the Music and Themes tabs.
 
 ## How it works
 
@@ -32,6 +35,29 @@ The app only reads from your iPod, except for what you do in the Themes tab.
 The song totals come from Rockbox's own database, so they are there at once.
 Without it (Apple's software, or a database that was never built) only the
 number of songs is shown. Sizes are the space files really take up.
+
+## Adding music
+
+Grown out of [ipod-sc](https://github.com/KaleniG/ipod-sc). Every song is prepared
+on the computer, one at a time, and then copied. Your own files are never changed.
+
+- **Folders**: `Music/Artist/Album/01 Title.flac`, from the tags, or the folders as
+  you dropped them. Two songs never overwrite each other: the second becomes `Title (2)`
+- **Names**: without the characters FAT32 can't store, and short enough for Rockbox
+  (260 bytes for a whole path)
+- **Covers**: Rockbox only shows baseline JPEG, so PNG and progressive ones are
+  converted. They go into the song (FLAC, M4A, MP3) and next to it as `cover.jpg`. A
+  picture in the song's folder is used when the song has none
+- **Sound**: copied as it is, unless you turn on *Shrink High-Resolution Songs*, which
+  turns FLAC and ALAC above CD quality into 16 bit and at most 48 kHz
+- **Already there**: a song with the same title, artist, album and length, wherever it
+  is on the iPod. They are found through Rockbox's database, so that is quick
+- **Finding new songs by itself**: Rockbox's own setting, which looks for changes when
+  it starts. The app makes it offer a restart after you added songs
+- An interrupted copy never leaves half a song in your music
+
+FLAC, M4A, MP3, Ogg Vorbis and Opus are prepared like this. The other kinds Rockbox
+plays (WAV, AIFF, WavPack, APE, Musepack, WMA and more) are copied as they are.
 
 ## Themes
 
