@@ -25,6 +25,52 @@ let
       ExecStart = attach;
     };
   };
+  # Adding, choosing, removing and cleaning up themes on a real FAT32 disk
+  themes = pkgs.writeText "themes.py" ''
+    import os, sys
+    sys.path.insert(0, "${../.}")
+    from ipod_companion import themes
+
+    root = "/run/media/alice/IPOD"
+    step = sys.argv[1]
+    collection = themes.collect(root)
+    if step == "change":
+        assert collection.theme("Blue").missing == [], collection.themes
+        themes.choose(collection, collection.theme("Blue"), running=True)
+        collection = themes.collect(root)
+        assert collection.theme("Blue").current
+        assert collection.unused == {"wps": {"wps/gone.wps", "wps/gone/a.bmp"}}, collection.unused
+        themes.clean_up(collection, ["wps"], "/tmp/unused.zip")
+        themes.install(themes.collect(root), themes.open_package("/tmp/unused.zip.theme.zip", (320, 240)))
+        collection = themes.collect(root)
+        themes.remove(collection, collection.theme("Red"), "/tmp/removed/Red.zip")
+    elif step == "interrupted":
+        # the theme that was being copied isn't there, and what it left can be cleaned up
+        assert [t.name for t in collection.themes] == ["Blue"], collection.themes
+        assert collection.unused, "it was copied before it was unplugged"
+        themes.clean_up(collection, list(collection.unused))
+        collection = themes.collect(root)
+        assert collection.unused == {} and collection.theme("Blue").missing == [], collection
+    else:  # after connecting it again
+        assert [(t.name, t.current, t.missing) for t in collection.themes] == [("Blue", True, [])], collection.themes
+        assert collection.unused == {}, collection.unused
+        settings = themes.parse(open(root + "/.rockbox/config.cfg").read())
+        assert settings["volume"] == "-30" and settings["wps"] == "/.rockbox/WPS/blue.wps", settings
+        assert os.path.getsize(root + "/.rockbox/rockbox.ipod") == 5 and os.path.getmtime(root + "/.rockbox/rockbox.ipod") > 1.7e9
+        assert not [f for _, _, names in os.walk(root) for f in names if f.endswith(".part")]
+    print("themes ok:", step)
+  '';
+  makeTheme = pkgs.writeShellScript "make-theme" ''
+    # make-theme NAME [MEGABYTES]: /tmp/NAME.zip
+    set -e
+    d=$(mktemp -d); mkdir -p $d/.rockbox/themes $d/.rockbox/wps/$1 $d/.rockbox/fonts
+    # another case than the files have, which is the same file on the iPod
+    printf 'wps: /.rockbox/WPS/%s.wps\r\nfont: /.rockbox/fonts/12-%s.fnt\r\n' ''${1,,} $1 > $d/.rockbox/themes/$1.cfg
+    echo "%xl(a,a.bmp)" > $d/.rockbox/wps/$1.wps
+    head -c ''${2:-0}000001 /dev/urandom > $d/.rockbox/wps/$1/a.bmp
+    echo font > $d/.rockbox/fonts/12-$1.fnt
+    (cd $d && ${pkgs.zip}/bin/zip -qr0 /tmp/$1.zip .rockbox); chmod a+r /tmp/$1.zip
+  '';
 in
 pkgs.testers.runNixOSTest {
   name = "ipod-companion-connect";
@@ -94,6 +140,8 @@ pkgs.testers.runNixOSTest {
         "head -c 9000000 /dev/zero > /tmp/i/Music/Band/Album/4.mp3; head -c 8000000 /dev/zero > /tmp/i/Music/Band/Album/cover.jpg",
         "head -c 50000000 /dev/zero > /tmp/i/Photos/film.mp4; head -c 20000000 /dev/zero > /tmp/i/.rockbox/wps/a.bmp",
         "head -c 9000000 /dev/zero > /tmp/i/Notes/big.txt",
+        "printf 'volume: -30\r\nwps: /.rockbox/wps/gone2.wps\r\n' > /tmp/i/.rockbox/config.cfg; echo boot > /tmp/i/.rockbox/rockbox.ipod",
+        "rm /tmp/i/.rockbox/wps/a.bmp; mkdir /tmp/i/.rockbox/wps/Gone; echo x > /tmp/i/.rockbox/wps/Gone.wps; head -c 20000000 /dev/zero > /tmp/i/.rockbox/wps/Gone/a.bmp",
         "umount /tmp/i && losetup -d /dev/loop7",
     )
     desktop()
@@ -132,10 +180,44 @@ pkgs.testers.runNixOSTest {
         machine.sleep(6)
         machine.screenshot("6-in-use")
         machine.succeed(MOUNTED, "systemctl stop holder")
+        machine.wait_until_fails(MOUNTED, timeout=30)  # GNOME ejects it once the file is closed
+        unplug()
         machine.sleep(3)
-        machine.send_key("esc")
-        machine.sleep(2)
-        machine.succeed(OPEN)
+        machine.succeed(OPEN, "${attach}")
+        shown()
+
+    with subtest("Adding themes"):
+        machine.succeed("${makeTheme} Blue 1; ${makeTheme} Red 3; ${makeTheme} Green; cp /tmp/Green.zip /tmp/unused.zip.theme.zip")
+        machine.succeed(user("ipod-companion /tmp/Blue.zip /tmp/Red.zip"))
+        machine.wait_until_succeeds("test -e /run/media/alice/IPOD/.rockbox/themes/Red.cfg", timeout=60)
+        shown()
+        machine.sleep(4)
+        machine.screenshot("6b-themes")
+        machine.succeed(user("${pkgs.python3}/bin/python3 -B ${themes} change"))
+        machine.succeed("${makeTheme} Green && test -e /tmp/unused.zip && test -e /tmp/removed/Red.zip")
+        machine.succeed("rm /run/media/alice/IPOD/.rockbox/themes/Green.cfg /run/media/alice/IPOD/.rockbox/fonts/12-Green.fnt; rm -r /run/media/alice/IPOD/.rockbox/wps/Green*")
+        action("refresh")
+        shown()
+        action("eject")
+        machine.wait_until_fails(MOUNTED, timeout=30)
+        unplug()
+        machine.sleep(3)
+        machine.succeed("${attach}")
+        shown()
+        machine.succeed(user("${pkgs.python3}/bin/python3 -B ${themes} check"))
+
+    with subtest("Unplugging it while a theme is copied"):
+        machine.succeed("${makeTheme} Big 90")
+        machine.succeed(user("ipod-companion /tmp/Big.zip"))
+        machine.wait_until_succeeds("test -e /run/media/alice/IPOD/.rockbox/wps/Big", timeout=60)
+        unplug()
+        not_shown()
+        machine.sleep(3)
+        machine.screenshot("6c-pulled-out")
+        machine.succeed("${attach}")
+        shown()
+        machine.succeed(user("${pkgs.python3}/bin/python3 -B ${themes} interrupted"))
+        machine.succeed(user("${pkgs.python3}/bin/python3 -B ${themes} check"))
 
     with subtest("Unplugging it without ejecting"):
         unplug()

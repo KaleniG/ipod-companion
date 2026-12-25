@@ -16,6 +16,8 @@ SHORTCUTS = [
     ("Read Again", "F5 <Control>r"),
     ("Open in Files", "<Control>o"),
     ("Eject", "<Control>e"),
+    ("Overview", "<Alt>1"),
+    ("Themes", "<Alt>2"),
     ("Keyboard Shortcuts", "<Control>question"),
     ("Close Window", "<Control>w"),
     ("Quit", "<Control>q"),
@@ -27,6 +29,8 @@ class Application(Adw.Application):
         super().__init__(application_id=APP_ID, flags=Gio.ApplicationFlags.HANDLES_COMMAND_LINE)
         self.add_main_option("connected", 0, GLib.OptionFlags.NONE, GLib.OptionArg.NONE,
                              "Open only if an iPod is connected", None)
+        self.add_main_option(GLib.OPTION_REMAINING, 0, GLib.OptionFlags.NONE, GLib.OptionArg.FILENAME_ARRAY,
+                             "Themes to add to the iPod", "[THEME…]")
         self.monitor = None
 
     def do_startup(self):
@@ -49,12 +53,19 @@ class Application(Adw.Application):
         self.set_accels_for_action("win.refresh", ["F5", "<Control>r"])
         self.set_accels_for_action("win.files", ["<Control>o"])
         self.set_accels_for_action("win.eject", ["<Control>e"])
+        self.set_accels_for_action("win.page::overview", ["<Alt>1"])
+        self.set_accels_for_action("win.page::themes", ["<Alt>2"])
         self.set_accels_for_action("window.close", ["<Control>w"])
 
     def do_command_line(self, command_line):
-        if command_line.get_options_dict().contains("connected") and not device.is_plugged_in():
+        options = command_line.get_options_dict().end().unpack()
+        if "connected" in options and not device.is_plugged_in():
             return 0
         self.activate()
+        paths = [bytes(p).rstrip(b"\0") for p in options.get(GLib.OPTION_REMAINING, [])]
+        if paths:
+            here = os.fsencode(command_line.get_cwd() or "/")
+            self.get_active_window().add_themes([os.fsdecode(os.path.join(here, p)) for p in paths])
         return 0
 
     def do_activate(self):
@@ -84,7 +95,7 @@ class Application(Adw.Application):
             developer_name="KaleniG",
             developers=["KaleniG"],
             website="https://github.com/KaleniG/ipod-companion",
-            comments="See what’s on your iPod as soon as you connect it.\n"
+            comments="See what’s on your iPod as soon as you connect it, and manage its Rockbox themes.\n"
                      "Not made or endorsed by Apple or the Rockbox project.",
             license_type=Gtk.License.MIT_X11,
         ).present(self.get_active_window())

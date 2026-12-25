@@ -2,11 +2,11 @@
 Type=Application
 Name=iPod Companion
 GenericName=iPod Viewer
-Comment=See what is on your iPod
+Comment=See what is on your iPod and manage its themes
 Exec=ipod-companion
 Icon=io.github.kalenig.IpodCompanion
 Terminal=false
 DBusActivatable=true
 Categories=AudioVideo;Audio;Utility;
-Keywords=ipod;rockbox;music;storage;eject;
+Keywords=ipod;rockbox;music;storage;theme;eject;
 StartupNotify=true

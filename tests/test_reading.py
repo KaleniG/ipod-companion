@@ -2,12 +2,14 @@ import os
 import random
 import struct
 import sys
+import tarfile
 import tempfile
 import unittest
+import zipfile
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from ipod_companion import device, models, rockbox, storage  # noqa: E402
+from ipod_companion import device, models, preview, rockbox, storage, themes  # noqa: E402
 
 MAGIC = 0x54434810
 
@@ -212,6 +214,314 @@ class Device(unittest.TestCase):
         self.assertEqual(models.identify("ipodvideo", 64, 2048).generation, "5.5 generation")
         self.assertEqual(models.identify("ipodvideo", 32, 512).generation, "5th generation")
         self.assertEqual(models.identify("").name, "iPod")
+
+
+def make_theme(root, name, font="12-Test.fnt", skins=("wps", "sbs"), extra="", folder=".rockbox"):
+    """A theme with a picture for each skin's folder."""
+    lines = [f"{skin}: /.rockbox/wps/{name}.{skin}" for skin in skins]
+    write(root, f"{folder}/themes/{name}.cfg", "# a theme\r\n" + "\r\n".join(
+        [*lines, f"font: /.rockbox/fonts/{font}", "iconset: /.rockbox/icons/shared.bmp", extra]) + "\r\n")
+    for skin in skins:
+        write(root, f"{folder}/wps/{name}.{skin}", f"%xl(a,a.bmp)\n%Fl(2,14-{name}.fnt)\n{skin} of {name}")
+    write(root, f"{folder}/wps/{name}/a.bmp", b"picture of " + name.encode())
+    write(root, f"{folder}/fonts/{font}", b"font")
+    write(root, f"{folder}/fonts/14-{name}.fnt", b"font of " + name.encode())
+    write(root, f"{folder}/icons/shared.bmp", b"icons")
+
+
+def read(path):
+    with open(path, "rb") as f:
+        return f.read()
+
+
+def listing(root):
+    return {os.path.relpath(os.path.join(folder, f), root): read(os.path.join(folder, f))
+            for folder, _, names in os.walk(root) for f in names}
+
+
+class Themes(unittest.TestCase):
+    def setUp(self):
+        self.dir = tempfile.TemporaryDirectory()
+        self.addCleanup(self.dir.cleanup)
+        self.ipod, self.work = os.path.join(self.dir.name, "ipod"), os.path.join(self.dir.name, "work")
+        os.makedirs(self.work)
+        make_theme(self.ipod, "Blue")
+        make_theme(self.ipod, "Red")
+        write(self.ipod, ".rockbox/config.cfg",
+              "# .cfg file created by rockbox 4.0\r\n\r\nvolume: -34\r\nwps: /.rockbox/wps/Blue.wps\r\n"
+              "sbs: /.rockbox/wps/Blue.sbs\r\nfms: /.rockbox/wps/Old.fms\r\nui viewport: 1,2,3,4,-,-,-\r\nshuffle: on\r\n")
+        write(self.ipod, ".rockbox/rockbox.ipod", b"program")
+        write(self.ipod, "Music/song.flac", b"music")
+
+    def zip(self, source, name="t.zip", prefix=""):
+        path = os.path.join(self.dir.name, name)
+        with zipfile.ZipFile(path, "w") as z:
+            for file, data in listing(source).items():
+                z.writestr(prefix + file, data)
+        return path
+
+    def add(self, source, screen=(320, 240)):
+        package = themes.open_package(source, screen)
+        themes.install(themes.collect(self.ipod), package)
+        return package.themes
+
+    def test_collect(self):
+        collection = themes.collect(self.ipod)
+        self.assertEqual([(t.name, t.current, t.missing) for t in collection.themes],
+                         [("Blue", True, []), ("Red", False, [])])
+        self.assertEqual(collection.theme("red").files, {
+            "themes/red.cfg", "wps/red.wps", "wps/red.sbs", "wps/red/a.bmp", "fonts/12-test.fnt", "fonts/14-red.fnt",
+            "icons/shared.bmp"})
+        self.assertEqual(collection.unused, {})
+        os.unlink(f"{self.ipod}/.rockbox/fonts/14-Red.fnt")
+        self.assertEqual(themes.collect(self.ipod).theme("Red").missing, ["14-Red.fnt"])
+
+    def test_remove(self):
+        before = listing(self.ipod)
+        collection = themes.collect(self.ipod)
+        with self.assertRaises(themes.ThemeError):
+            themes.remove(collection, collection.theme("Blue"))
+        self.assertEqual(listing(self.ipod), before)
+        copy = os.path.join(self.dir.name, "copies", "Red.zip")
+        themes.remove(collection, collection.theme("Red"), copy)
+        gone = set(before) - set(listing(self.ipod))
+        self.assertEqual(gone, {".rockbox/themes/Red.cfg", ".rockbox/wps/Red.wps", ".rockbox/wps/Red.sbs",
+                                ".rockbox/wps/Red/a.bmp", ".rockbox/fonts/14-Red.fnt"})
+        self.assertFalse(os.path.exists(f"{self.ipod}/.rockbox/wps/Red"))
+        self.assertEqual(self.add(copy), ["Red"])  # undo
+        self.assertEqual(listing(self.ipod), before)
+
+    def test_clean_up(self):
+        make_theme(self.ipod, "Gone", font="99-Gone.fnt")
+        os.unlink(f"{self.ipod}/.rockbox/themes/Gone.cfg")
+        write(self.ipod, ".rockbox/wps/cabbiev2/battery.bmp", b"stock")
+        write(self.ipod, ".rockbox/fonts/08-Rockfont.fnt", b"stock")
+        write(self.ipod, ".rockbox/fonts/14-Pack.fnt", b"pack")
+        write(self.ipod, ".rockbox/rocks/viewers/rockbox-fonts.config", "font: 14-Pack\n")
+        write(self.ipod, ".rockbox/fonts/14-Blue.gc", b"cache")
+        write(self.ipod, ".rockbox/fonts/14-Gone.gc", b"cache")
+        before = listing(self.ipod)
+        collection = themes.collect(self.ipod)
+        self.assertEqual(collection.unused, {
+            "wps": {"wps/gone.wps", "wps/gone.sbs", "wps/gone/a.bmp"},
+            "fonts": {"fonts/99-gone.fnt", "fonts/14-gone.fnt", "fonts/14-gone.gc"}})
+        copy = os.path.join(self.dir.name, "unused.zip")
+        size = themes.clean_up(collection, ["wps"], copy)
+        self.assertEqual(size, sum(len(before[f".rockbox/wps/{f}"]) for f in ("Gone.wps", "Gone.sbs", "Gone/a.bmp")))
+        after = listing(self.ipod)
+        self.assertEqual(set(before) - set(after), {".rockbox/wps/Gone.wps", ".rockbox/wps/Gone.sbs", ".rockbox/wps/Gone/a.bmp"})
+        with zipfile.ZipFile(copy) as z:
+            self.assertEqual(set(z.namelist()), set(before) - set(after))
+        # and back again, although there is no theme in it
+        self.assertEqual(self.add(copy), [])
+        self.assertEqual(listing(self.ipod), before)
+        themes.clean_up(themes.collect(self.ipod), ["wps"])
+        self.assertEqual(listing(self.ipod), after)
+        # everything the themes use is still there
+        self.assertEqual([t.missing for t in themes.collect(self.ipod).themes], [[], []])
+
+    def test_choose(self):
+        os.utime(f"{self.ipod}/.rockbox/rockbox.ipod", (1000, 1000))
+        collection = themes.collect(self.ipod)
+        themes.choose(collection, collection.theme("Red"), running=False)
+        config = themes.parse(read(f"{self.ipod}/.rockbox/config.cfg").decode())
+        self.assertEqual(config, {
+            "volume": "-34", "shuffle": "on", "wps": "/.rockbox/wps/Red.wps", "sbs": "/.rockbox/wps/Red.sbs",
+            "font": "/.rockbox/fonts/12-Test.fnt", "iconset": "/.rockbox/icons/shared.bmp"})
+        self.assertTrue(themes.collect(self.ipod).theme("Red").current)
+        self.assertIn("Blue.wps", read(f"{self.ipod}/.rockbox/config.cfg.old").decode())
+        self.assertEqual(os.path.getmtime(f"{self.ipod}/.rockbox/rockbox.ipod"), 1000)
+        themes.choose(collection, collection.theme("Blue"), running=True)
+        self.assertGreater(os.path.getmtime(f"{self.ipod}/.rockbox/rockbox.ipod"), 1000)  # Rockbox offers to restart
+        self.assertEqual(read(f"{self.ipod}/.rockbox/rockbox.ipod"), b"program")
+
+    def test_choose_with_settings_waiting_for_a_restart(self):
+        """Rockbox saves settings as config.cfg.new, which wins when it starts."""
+        write(self.ipod, ".rockbox/config.cfg.new", "volume: -20\r\nwps: /.rockbox/wps/Blue.wps\r\n")
+        collection = themes.collect(self.ipod)
+        themes.choose(collection, collection.theme("Red"), running=True)
+        self.assertFalse(os.path.exists(f"{self.ipod}/.rockbox/config.cfg.new"))
+        config = themes.parse(read(f"{self.ipod}/.rockbox/config.cfg").decode())
+        self.assertEqual((config["volume"], config["wps"]), ("-20", "/.rockbox/wps/Red.wps"))
+
+    def test_add(self):
+        make_theme(self.work, "Green")
+        write(self.work, ".rockbox/rockbox.ipod", b"evil")
+        write(self.work, ".rockbox/config.cfg", "volume: 6")
+        write(self.work, ".rockbox/rocks/apps/evil.rock", b"evil")
+        write(self.work, ".rockbox/wps/Green/notes.txt", b"notes")
+        write(self.work, "__MACOSX/.rockbox/wps/._Green.wps", b"junk")
+        write(self.work, ".rockbox/themes/._Green.cfg", b"junk")
+        before = listing(self.ipod)
+        new = {".rockbox/themes/Green.cfg", ".rockbox/wps/Green.wps", ".rockbox/wps/Green.sbs", ".rockbox/wps/Green/a.bmp",
+               ".rockbox/fonts/14-Green.fnt"}
+        for source in (self.zip(self.work), self.zip(self.work, prefix="theme-main/"), self.work):
+            self.assertEqual(self.add(source), ["Green"])
+            after = listing(self.ipod)
+            self.assertEqual(set(after) - set(before), new)
+            self.assertEqual({f: after[f] for f in before}, before)
+            collection = themes.collect(self.ipod)
+            self.assertEqual(collection.theme("Green").missing, [])
+            themes.remove(collection, collection.theme("Green"))
+            self.assertEqual(listing(self.ipod), before)
+
+    def test_add_without_a_rockbox_folder(self):
+        make_theme(self.work, "Green", folder="Green theme")
+        self.assertEqual(self.add(self.zip(self.work)), ["Green"])
+        self.assertEqual(themes.collect(self.ipod).theme("Green").missing, [])
+
+    def test_add_a_zip_in_a_zip(self):
+        make_theme(self.work, "Green")
+        inner = self.zip(self.work, "inner.zip")
+        outer = os.path.join(self.dir.name, "outer.zip")
+        with zipfile.ZipFile(outer, "w") as z:
+            z.write(inner, "Green-main/.rockbox.zip")
+            z.writestr("Green-main/readme.md", "hi")
+        self.assertEqual(self.add(outer), ["Green"])
+        self.assertEqual(themes.collect(self.ipod).theme("Green").missing, [])
+
+    def test_add_skins_without_a_cfg(self):
+        write(self.work, "Green-main/wps/Green.wps", "%xl(a,a.bmp)")
+        write(self.work, "Green-main/wps/Green/a.bmp", "x")
+        self.assertEqual(self.add(self.zip(self.work)), ["Green"])
+        theme = themes.collect(self.ipod).theme("Green")
+        self.assertEqual((theme.settings, theme.missing), ({"wps": "/.rockbox/wps/Green.wps"}, []))
+
+    def test_add_the_version_for_this_screen(self):
+        for size in ("176x132", "320x240"):
+            make_theme(self.work, "Green", folder=f"Green/{size}/.rockbox", extra=f"# {size}")
+        self.add(self.zip(self.work))
+        self.assertIn("320x240", read(f"{self.ipod}/.rockbox/themes/Green.cfg").decode())
+        with self.assertRaisesRegex(themes.ThemeError, "another screen size"):
+            self.add(self.zip(self.work), (220, 176))
+
+    def test_add_keeps_what_others_use(self):
+        make_theme(self.work, "Green")
+        write(self.work, ".rockbox/fonts/12-Test.fnt", b"another font")
+        write(self.work, ".rockbox/icons/shared.bmp", b"other icons")
+        self.add(self.work)
+        after = listing(self.ipod)
+        self.assertEqual((after[".rockbox/fonts/12-Test.fnt"], after[".rockbox/icons/shared.bmp"]), (b"font", b"icons"))
+
+    def test_update(self):
+        make_theme(self.work, "Red")
+        write(self.work, ".rockbox/wps/Red/a.bmp", b"a new picture")
+        self.add(self.work)
+        self.assertEqual(listing(self.ipod)[".rockbox/wps/Red/a.bmp"], b"a new picture")
+
+    def test_refused(self):
+        def archive(entries):
+            path = os.path.join(self.dir.name, f"bad{len(os.listdir(self.dir.name))}.zip")
+            with zipfile.ZipFile(path, "w") as z:
+                for file, data in entries.items():
+                    z.writestr(file, data)
+            return path
+        cfg = ".rockbox/themes/T.cfg"
+        write(self.dir.name, "text.zip", b"this isn't a zip file")
+        cut = self.zip(self.ipod, "whole.zip")
+        write(self.dir.name, "cut.zip", read(cut)[:-60])
+        before = listing(self.dir.name)
+        for source, why in (
+            (archive({"readme.txt": "hi"}), "no Rockbox theme"),
+            (archive({}), "no Rockbox theme"),
+            (archive({".rockbox/wps/T/a.bmp": "x"}), "no Rockbox theme"),
+            (archive({"inner.zip": "x"}), "no Rockbox theme"),
+            (archive({"../../.rockbox/themes/T.cfg": "x", "../.rockbox/wps/T.wps": "x"}), "no Rockbox theme"),
+            (archive({cfg: "x", ".rockbox/wps/T/a:b.bmp": "x"}), "can’t store"),
+            (os.path.join(self.dir.name, "text.zip"), "zip file or a folder"),
+            (os.path.join(self.dir.name, "cut.zip"), "zip file or a folder|damaged"),
+            (os.path.join(self.dir.name, "nothing.zip"), "zip file or a folder"),
+        ):
+            with self.assertRaisesRegex(themes.ThemeError, why, msg=source):
+                self.add(source)
+        after = listing(self.dir.name)
+        self.assertEqual({f: after[f] for f in before if f.startswith("ipod/")},
+                         {f: d for f, d in after.items() if f.startswith("ipod/")})
+
+    def test_too_large(self):
+        make_theme(self.work, "Green")
+        old, themes.MAX_BYTES = themes.MAX_BYTES, 20
+        self.addCleanup(setattr, themes, "MAX_BYTES", old)
+        with self.assertRaisesRegex(themes.ThemeError, "too large"):
+            self.add(self.work)
+
+    def test_tar(self):
+        make_theme(self.work, "Green")
+        path = os.path.join(self.dir.name, "t.tar.gz")
+        with tarfile.open(path, "w:gz") as t:
+            t.add(os.path.join(self.work, ".rockbox"), "Green/.rockbox")
+        self.assertEqual(self.add(path), ["Green"])
+
+    def test_a_copy_that_fails_leaves_no_half_theme(self):
+        make_theme(self.work, "Green")
+        package = themes.open_package(self.work, None)
+        def fail():
+            raise OSError(5, "Input/output error")
+        package.files[".rockbox/wps/Green.wps".removeprefix(".rockbox/")] = fail
+        with self.assertRaises(OSError):
+            themes.install(themes.collect(self.ipod), package)
+        self.assertIsNone(themes.collect(self.ipod).theme("Green"))
+        self.assertFalse([f for f in listing(self.ipod) if f.endswith(".part")])
+
+
+class Previews(unittest.TestCase):
+    SKIN = """# a comment
+%xl(B,battery.bmp,0,0,2)
+%?if(%cs, =, 1)<%VI(main)%Vd(title)|%VI(other)>
+%V(0,0,40,10,-)%Vf(ff0000)
+%dr(0,0,4,4,00ff00)
+%Vl(title,-20,0,20,10,-)%Vf(ffffff)
+%xd(B,%bl)
+%Vi(main,0,20,64,-,-)%Vf(0000ff)
+%Vi(other,0,0,1,1,-)
+"""
+
+    def setUp(self):
+        self.dir = tempfile.TemporaryDirectory()
+        self.addCleanup(self.dir.cleanup)
+        self.root = self.dir.name
+        write(self.root, ".rockbox/themes/T.cfg", "sbs: /.rockbox/wps/T.sbs\nfont: /.rockbox/fonts/8-T.fnt\nshow icons: off\n"
+              "background color: 102030\nselector type: bar (color)\nline selector start color: aabbcc\n")
+        write(self.root, ".rockbox/wps/T.sbs", self.SKIN)
+        # 8 × 8 letters, all solid
+        write(self.root, ".rockbox/fonts/8-T.fnt", b"RB12" + struct.pack("<4H6I", 8, 8, 7, 0, 32, 32, 96, 96 * 8, 0, 0)
+              + b"\xff" * 96 * 8)
+        pixels = bytes((0, 0, 200)) * 4 * 4 + bytes((0, 200, 0)) * 4 * 4  # red below, green above; stored upside down
+        write(self.root, ".rockbox/wps/T/battery.bmp", b"BM" + struct.pack("<IIIIiiHHIIiiII", 54 + len(pixels), 0, 54, 40,
+              4, 8, 1, 24, 0, len(pixels), 0, 0, 0, 0) + pixels)
+
+    def pixel(self, picture, x, y):
+        width, _, data = picture
+        return tuple(data[(y * width + x) * 3:][:3])
+
+    def test_render(self):
+        collection = themes.collect(self.root)
+        picture = preview.Renderer(self.root, collection.themes[0].settings, collection.files, (64, 48)).render()
+        self.assertEqual(picture[:2], (64, 48))
+        self.assertEqual(self.pixel(picture, 1, 1), (0, 255, 0))         # the box
+        self.assertEqual(self.pixel(picture, 30, 15), (0x10, 0x20, 0x30))  # the background
+        self.assertEqual(self.pixel(picture, 45, 1), (200, 0, 0))        # the battery's last picture
+        self.assertEqual(self.pixel(picture, 63, 21), (0xAA, 0xBB, 0xCC))  # the selected line
+        self.assertEqual(self.pixel(picture, 1, 29), (0, 0, 255))        # the next one's text
+
+    def test_damaged(self):
+        """Whatever is in a theme, there is a picture or none, never an error."""
+        collection = themes.collect(self.root)
+        files = [os.path.join(self.root, ".rockbox", path) for path, _ in collection.files.values()]
+        rng = random.Random(2)
+        for _ in range(400):
+            path = rng.choice(files)
+            with open(path, "rb") as f:
+                good = f.read()
+            bad = bytearray(good)
+            for _ in range(rng.randint(1, 8)):
+                bad[rng.randrange(len(bad))] = rng.choice(b"%?<>|(),;-9\0\xff\n" + bytes([rng.randrange(256)]))
+            write(self.root, path, bytes(bad[:rng.randint(1, len(bad))] if rng.random() < 0.3 else bad))
+            collection = themes.collect(self.root)
+            for theme in collection.themes:
+                picture = preview.render(self.root, theme, collection.files, (64, 48))
+                self.assertTrue(picture is None or len(picture[2]) == 64 * 48 * 3)
+            write(self.root, path, good)
 
 
 if __name__ == "__main__":

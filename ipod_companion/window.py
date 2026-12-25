@@ -1,3 +1,4 @@
+import os
 import threading
 import traceback
 
@@ -7,6 +8,7 @@ from . import APP_ID, device
 from .models import feature_names
 from .report import gather
 from .storage import ART, MEDIA, MUSIC, ORDER, OTHER, SYSTEM, THEMES, TITLES
+from .themes_page import DATA, ThemesPage
 from .widgets import IpodPicture, Ranking, StorageBar, Tile, chips, number, percent, plural
 
 POLL = 2             # seconds; only while waiting for something GIO doesn't announce
@@ -28,11 +30,16 @@ class Window(Adw.ApplicationWindow):
         self.report = None
         self._job = 0               # the current read; older ones are thrown away
         self._waited = 0
+        self._mounted_by_us = False
         self._poll = 0
         self._ejecting = False
         self._ejected = False
         self._settle = 0
         self._settle_timer = 0
+        self.busy = False           # the themes page is changing files
+        self._wanted_themes = None  # to add once the iPod is read
+        self._readers = []          # threads
+        self.new_theme = None       # chosen, but Rockbox has to restart to show it
 
         self.toasts = Adw.ToastOverlay()
         self.set_content(self.toasts)
@@ -40,11 +47,17 @@ class Window(Adw.ApplicationWindow):
         self.toasts.set_child(view)
 
         header = Adw.HeaderBar()
+        self.title = Adw.WindowTitle(title="iPod Companion")
+        self.pages = Adw.ViewStack()
+        self.switcher = Adw.ViewSwitcher(stack=self.pages, policy=Adw.ViewSwitcherPolicy.WIDE)
+        self.header = header
+        header.set_title_widget(self.title)
         self.files_button = Gtk.Button(icon_name="folder-open-symbolic", tooltip_text="Open in Files",
                                        action_name="win.files")
         header.pack_start(self.files_button)
         menu = Gio.Menu()
         menu.append("Read Again", "win.refresh")
+        menu.append("Copies of Removed Themes", "win.copies")
         about = Gio.Menu()
         about.append("Keyboard Shortcuts", "app.shortcuts")
         about.append("About iPod Companion", "app.about")
@@ -61,17 +74,48 @@ class Window(Adw.ApplicationWindow):
         self.probe = Gtk.Box(css_classes=["accent-probe"])
         view.add_bottom_bar(self.probe)
         self.stack = Gtk.Stack(transition_type=Gtk.StackTransitionType.CROSSFADE, vexpand=True)
-        view.set_content(self.stack)
         self.status = Adw.StatusPage()
         self.stack.add_named(self.status, "status")
         self.overview = Gtk.ScrolledWindow(hscrollbar_policy=Gtk.PolicyType.NEVER)
-        self.stack.add_named(self.overview, "overview")
+        self.pages.add_titled_with_icon(self.overview, "overview", "Overview", APP_ID + "-symbolic")
+        self.themes = ThemesPage(self)
+        self.themes_tab = self.pages.add_titled_with_icon(self.themes, "themes", "Themes",
+                                                          "applications-graphics-symbolic")
+        self.pages.connect("notify::visible-child", self._on_page)
+        self.stack.add_named(self.pages, "overview")
+
+        # on a narrow window the tabs are at the bottom
+        self.bottom_switcher = Adw.ViewSwitcherBar(stack=self.pages)
+        view.add_bottom_bar(self.bottom_switcher)
+        narrow = Adw.Breakpoint.new(Adw.BreakpointCondition.parse("max-width: 560sp"))
+        narrow.connect("apply", lambda *_: self._sync_tabs(True))
+        narrow.connect("unapply", lambda *_: self._sync_tabs(False))
+        self._narrow = False
+        self.add_breakpoint(narrow)
+
+        # themes can be dropped anywhere
+        self.drop_hint = Gtk.Revealer(transition_type=Gtk.RevealerTransitionType.CROSSFADE, can_target=False,
+                                      child=Adw.StatusPage(icon_name="folder-download-symbolic",
+                                                           title="Drop to Add to Your iPod", css_classes=["drop-hint"]))
+        overlay = Gtk.Overlay(child=self.stack)
+        overlay.add_overlay(self.drop_hint)
+        view.set_content(overlay)
+        drop = Gtk.DropTarget.new(Gdk.FileList, Gdk.DragAction.COPY)
+        drop.connect("accept", lambda _target, drop: self._takes_themes() and drop.get_formats().contain_gtype(Gdk.FileList))
+        drop.connect("enter", self._on_drag)
+        drop.connect("leave", lambda *_: self.drop_hint.set_reveal_child(False))
+        drop.connect("drop", self._on_drop)
+        self.add_controller(drop)
 
         for name, callback in (("refresh", self._refresh), ("files", self._open_files),
-                               ("eject", self._eject), ("mount", self._mount)):
+                               ("eject", self._eject), ("mount", self._mount), ("copies", self._open_copies)):
             action = Gio.SimpleAction.new(name, None)
             action.connect("activate", callback)
             self.add_action(action)
+
+        action = Gio.SimpleAction.new("page", GLib.VariantType.new("s"))
+        action.connect("activate", lambda _action, name: self._go_to(name.get_string()))
+        self.add_action(action)
 
         style = Adw.StyleManager.get_default()
         self._handlers = [(style, style.connect("notify::dark", self._sync_style)),
@@ -84,6 +128,9 @@ class Window(Adw.ApplicationWindow):
         self.sync()
 
     def _on_close(self, *_):
+        if self.busy:
+            self.toast("Wait until your iPod is done")
+            return True
         for source, handler in self._handlers:
             source.disconnect(handler)
         self._handlers = []
@@ -99,6 +146,53 @@ class Window(Adw.ApplicationWindow):
         for name, wanted in (("dark", style.get_dark()), ("cool-accent", accent.blue > accent.red)):
             (self.add_css_class if wanted else self.remove_css_class)(name)
 
+    # ---- the tabs
+
+    def _sync_tabs(self, narrow=None):
+        self._narrow = self._narrow if narrow is None else narrow
+        tabs = self.stack.get_visible_child_name() == "overview" and self.themes_tab.get_visible()
+        self.header.set_title_widget(self.switcher if tabs and not self._narrow else self.title)
+        self.bottom_switcher.set_reveal(tabs and self._narrow)
+
+    def _go_to(self, name):
+        if self.stack.get_visible_child_name() == "overview" and (name != "themes" or self.themes_tab.get_visible()):
+            self.pages.set_visible_child_name(name)
+
+    def _on_page(self, *_):
+        if self.pages.get_visible_child() is self.themes:
+            self.themes.show()
+
+    def _takes_themes(self):
+        return bool(self.stack.get_visible_child_name() == "overview" and self.themes_tab.get_visible()
+                    and self.report and not self.report.found.readonly)
+
+    def _on_drag(self, *_):
+        self.drop_hint.set_reveal_child(True)
+        return Gdk.DragAction.COPY
+
+    def _on_drop(self, _target, files, *_):
+        self.drop_hint.set_reveal_child(False)
+        paths = [f.get_path() for f in files.get_files()]
+        if not all(paths):
+            self.toast("Download the theme first, then drop the file")
+        return self.add_themes([p for p in paths if p])
+
+    def add_themes(self, paths):
+        if self.stack.get_visible_child_name() != "overview":
+            self._wanted_themes = paths  # until an iPod is connected and read
+            return True
+        self._wanted_themes = None
+        if not paths or not self._takes_themes():
+            return False
+        self.pages.set_visible_child_name("themes")
+        self.themes.add(paths)
+        return True
+
+    def set_busy(self, busy):
+        self.busy = busy
+        for name in ("refresh", "eject"):
+            self.lookup_action(name).set_enabled(not busy and bool(self.report))
+
     # ---- which iPod, and what state it is in
 
     def sync(self):
@@ -113,11 +207,14 @@ class Window(Adw.ApplicationWindow):
             return
         self.found = self.report = None
         self._job += 1
+        self.themes.set_ipod(None)
         if found:
             if self._ejected or self._ejecting:
                 self._show_ejected()
             elif self._waited < AUTOMOUNT:
                 self._show_connecting()
+            elif not self._mounted_by_us and automount_wanted():
+                self._mount()  # GNOME missed it, which happens after an iPod was pulled out
             else:
                 self._show_status("drive-harddisk-usb-symbolic", "Your iPod Isn’t Open",
                                   "Open it to see what’s on it.", ("Open iPod", "win.mount"))
@@ -135,6 +232,7 @@ class Window(Adw.ApplicationWindow):
             self._stop_waiting()
             self._stop_settling()
             self._ejected = False
+            self.new_theme = None
             self._show_status(APP_ID + "-symbolic", "No iPod Connected",
                               "Connect your iPod with its USB cable.")
 
@@ -144,6 +242,7 @@ class Window(Adw.ApplicationWindow):
 
     def _stop_waiting(self):
         self._waited = 0
+        self._mounted_by_us = False
         if self._poll:
             GLib.source_remove(self._poll)
             self._poll = 0
@@ -166,6 +265,7 @@ class Window(Adw.ApplicationWindow):
                                          css_classes=["pill", "suggested-action"]) if button else None)
         self.lookup_action("mount").set_enabled(bool(button))
         self.stack.set_visible_child_name("status")
+        self._sync_tabs()
 
     def _show_busy(self, title, description=""):
         self._show_status(None, title, description)
@@ -179,7 +279,9 @@ class Window(Adw.ApplicationWindow):
             self._show_busy("Finishing Up…", f"Keep your iPod connected for {self._settle} more "
                                              f"second{'' if self._settle == 1 else 's'}.")
         else:
-            self._show_status("object-select-symbolic", "You Can Unplug Your iPod")
+            self._show_status("object-select-symbolic", "You Can Unplug Your iPod",
+                              "It asks to reboot then. Press Select, the middle button, to see "
+                              f"{GLib.markup_escape_text(self.new_theme)}." if self.new_theme else "")
 
     def _set_actions(self, enabled):
         for name in ("refresh", "files", "eject"):
@@ -216,9 +318,22 @@ class Window(Adw.ApplicationWindow):
                                   GLib.markup_escape_text(error or ""), None)
                 self.lookup_action("refresh").set_enabled(True)
 
-        threading.Thread(target=work, daemon=True).start()
+        self.start_reading(work)
+
+    def start_reading(self, work):
+        """Run work in a thread. While one runs, the iPod is in use and can't be ejected."""
+        thread = threading.Thread(target=work, daemon=True)
+        self._readers = [t for t in self._readers if t.is_alive()] + [thread]
+        thread.start()
+
+    def refresh_quietly(self):
+        """The sizes changed; read them again without leaving the current page."""
+        if self.found and self.report:
+            self._read()
 
     def _refresh(self, *_):
+        if self.pages.get_visible_child() is self.themes:
+            self.themes.reload()
         found = self.demo or device.find()
         if self.found and found and found.root == self.found.root:
             self.found = found
@@ -238,6 +353,13 @@ class Window(Adw.ApplicationWindow):
 
         self._sync_style(Adw.StyleManager.get_default())
         self._set_actions(True)
+        self.set_busy(self.busy)
+        self.themes_tab.set_visible(bool(r.rockbox))
+        if r.rockbox:
+            self.themes.set_ipod(r)
+            self._on_page()
+        else:
+            self.pages.set_visible_child_name("overview")
         if r.found.usb.may_stall:
             self.banner.set_title("Copying to and from Rockbox may stall: transfers aren’t limited to "
                                   f"{device.SAFE_REQUEST_KB} KB")
@@ -245,6 +367,9 @@ class Window(Adw.ApplicationWindow):
             self.banner.set_title("Your iPod can only be read. Its file system may need a repair.")
         self.banner.set_revealed(r.found.usb.may_stall or r.found.readonly)
         self.stack.set_visible_child_name("overview")
+        self._sync_tabs()
+        if self._wanted_themes:
+            self.add_themes(self._wanted_themes)
 
     def _hero(self, r):
         used = r.usage.total - r.usage.free
@@ -390,43 +515,76 @@ class Window(Adw.ApplicationWindow):
 
     # ---- actions
 
-    def toast(self, text):
-        self.toasts.add_toast(Adw.Toast(title=text, use_markup=False))
+    def toast(self, text, button=None, action=None, timeout=5):
+        toast = Adw.Toast(title=text, use_markup=False, timeout=timeout)
+        if button:
+            toast.set_button_label(button)
+            toast.connect("button-clicked", lambda *_: action())
+        self.toasts.add_toast(toast)
 
     def _open_files(self, *_):
         if self.found:
             Gtk.FileLauncher(file=Gio.File.new_for_path(self.found.root)).launch(self, None, None)
 
-    def _mount(self, *_):
-        found = device.find()
-        for volume in self.monitor.get_volumes():
-            if found and volume.get_identifier("unix-device") == found.partition:
-                self._waited = 0
-                self._show_connecting()
-                volume.mount(Gio.MountMountFlags.NONE, Gtk.MountOperation(parent=self), None, self._on_mounted)
-                return
-        self.toast("Your iPod can’t be opened. Unplug it and connect it again.")
+    def _open_copies(self, *_):
+        if os.path.isdir(DATA):
+            Gtk.FileLauncher(file=Gio.File.new_for_path(DATA)).launch(self, None, None)
+        else:
+            self.toast("You haven’t removed any themes yet")
 
-    def _on_mounted(self, volume, result):
-        try:
-            volume.mount_finish(result)
-        except GLib.Error as e:
-            if not e.matches(Gio.io_error_quark(), Gio.IOErrorEnum.FAILED_HANDLED):
+    def _mount(self, *_):
+        """Open the iPod like GNOME does, through UDisks."""
+        found = device.find()
+        if not found or found.root:
+            self.sync()
+            return
+        self._mounted_by_us = True
+        self._waited = 0
+        self._show_connecting()
+        name = os.path.basename(found.partition)
+
+        def done(bus, result):
+            try:
+                bus.call_finish(result)
+            except GLib.Error as e:
+                Gio.dbus_error_strip_remote_error(e)
+                self._waited = AUTOMOUNT  # back to the button
                 self.toast(e.message)
-        self.sync()
+            self.sync()
+
+        try:
+            bus = Gio.bus_get_sync(Gio.BusType.SYSTEM, None)
+        except GLib.Error as e:
+            self.toast(e.message)
+            return
+        bus.call("org.freedesktop.UDisks2", f"/org/freedesktop/UDisks2/block_devices/{name}",
+                 "org.freedesktop.UDisks2.Filesystem", "Mount", GLib.Variant("(a{sv})", ({},)), None,
+                 Gio.DBusCallFlags.ALLOW_INTERACTIVE_AUTHORIZATION, 120 * 1000, None, done)
 
     def _eject(self, *_):
-        if not self.found or self.demo:
+        if not self.found or self.demo or self.busy:
             return
         mount = next((m for m in self.monitor.get_mounts()
                       if m.get_root().get_path() == self.found.root), None)
         if not mount:
             self.toast("Eject it from Files")
             return
-        self._job += 1  # stop reading, or the iPod stays in use
+        # stop reading, or the iPod stays in use
+        self._job += 1
+        self.themes.stop_reading()
         self._settle = SETTLE if self.found.usb.rockbox_mode else 0
         self._ejecting = True
         self.lookup_action("eject").set_enabled(False)
+
+        def when_idle():
+            if any(t.is_alive() for t in self._readers):
+                return True
+            self._eject_now(mount)
+            return False
+        if when_idle():
+            GLib.timeout_add(50, when_idle)
+
+    def _eject_now(self, mount):
         operation = Gtk.MountOperation(parent=self)
         if mount.can_eject():
             mount.eject_with_operation(Gio.MountUnmountFlags.NONE, operation, None, self._on_ejected, True)
@@ -462,6 +620,13 @@ class Window(Adw.ApplicationWindow):
         if self._settle_timer:
             GLib.source_remove(self._settle_timer)
             self._settle_timer = 0
+
+
+def automount_wanted():
+    """Whether GNOME is set to open disks when they are connected."""
+    schema = "org.gnome.desktop.media-handling"
+    source = Gio.SettingsSchemaSource.get_default()
+    return bool(source and source.lookup(schema, True)) and Gio.Settings.new(schema).get_boolean("automount")
 
 
 def load_css():

@@ -1,4 +1,5 @@
 """What each iPod is made of. The keys are Rockbox's names for the models."""
+import re
 from dataclasses import dataclass
 
 
@@ -9,6 +10,12 @@ class Model:
     year: str = ""
     display: str = ""
     audio: str = ""
+
+    @property
+    def screen(self):
+        """(width, height) in pixels, or None"""
+        size = re.search(r"(\d+) × (\d+)", self.display)
+        return (int(size[1]), int(size[2])) if size else None
 
 
 MODELS = {

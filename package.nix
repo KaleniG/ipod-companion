@@ -12,7 +12,7 @@ let
 in
 python3Packages.buildPythonApplication {
   pname = "ipod-companion";
-  version = "0.1.0";
+  version = "0.2.0";
   pyproject = true;
 
   # only what the app is made of, so editing the README doesn't rebuild it

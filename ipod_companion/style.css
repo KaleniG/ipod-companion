@@ -50,6 +50,18 @@ flowboxchild.plain { padding: 0; }
 .ranking progressbar trough, .ranking progressbar progress { min-height: 8px; border-radius: 4px; }
 .ranking progressbar trough { background-color: transparent; }
 
+/* themes */
+.drop-card {
+  padding: 24px 18px;
+  border-radius: 14px;
+  border: 2px dashed color-mix(in srgb, currentColor 22%, transparent);
+}
+.drop-card.busy { border-style: solid; border-color: transparent; background-color: var(--card-bg-color); }
+.drop-hint { background-color: color-mix(in srgb, var(--window-bg-color) 88%, var(--accent-bg-color)); }
+.theme-card { transition: box-shadow 150ms; }
+.theme-picture { background-color: #101012; }
+.badge.solid { color: var(--accent-fg-color); background-color: var(--accent-bg-color); }
+
 /* the little iPod */
 .ipod {
   min-width: 104px;

@@ -4,8 +4,8 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "ipod-companion"
-version = "0.1.0"
-description = "A GNOME app that opens when an iPod is connected and shows what is on it"
+version = "0.2.0"
+description = "A GNOME app that opens when an iPod is connected and shows what is on it, with a manager for Rockbox themes"
 requires-python = ">=3.11"
 dependencies = ["PyGObject"]
 
