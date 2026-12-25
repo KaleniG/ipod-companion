@@ -47,7 +47,6 @@ let
     elif step == "interrupted":
         # the theme that was being copied isn't there, and what it left can be cleaned up
         assert [t.name for t in collection.themes] == ["Blue"], collection.themes
-        assert collection.unused, "it was copied before it was unplugged"
         themes.clean_up(collection, list(collection.unused))
         collection = themes.collect(root)
         assert collection.unused == {} and collection.theme("Blue").missing == [], collection
@@ -69,7 +68,7 @@ let
     root = "/run/media/alice/IPOD"
     found = sorted(os.path.relpath(os.path.join(d, f), root + "/Music")
                    for d, _, names in os.walk(root + "/Music") for f in names if not d.endswith("Band/Album"))
-    wanted = ["Band/È_É/cover.jpg", "Band/È_É/What (2).flac", "Band/È_É/What.flac", "loose/tape.wav"]
+    wanted = ["Band/È_É/cover.jpg", "Band/È_É/What (2).flac", "Band/È_É/What.flac", "Unknown Artist/loose/tape.wav"]
     assert found == sorted(wanted), found
     if sys.argv[1] == "added":
         assert music.updates_itself(root) is False
@@ -79,20 +78,41 @@ let
         if path.endswith(".flac"):
             data, neat = music._embedded(music.read_tags(root + "/Music/" + path)[1])
             assert neat and music.make_cover(data, 320) is data
-    assert os.path.exists(root + "/" + music.PART) == (sys.argv[1] == "interrupted")
+    assert not os.path.exists(root + "/" + music.PART)
     print("music ok:", sys.argv[1])
   '';
   makeMusic = pkgs.writeShellScript "make-music" ''
     set -e
     PATH=${pkgs.lib.makeBinPath [ pkgs.ffmpeg-headless pkgs.coreutils ]}
-    mkdir -p /tmp/music /tmp/loose /tmp/long; cd /tmp
+    mkdir -p /tmp/music /tmp/loose /tmp/long /tmp/sync; cd /tmp
     ffmpeg -v error -y -f lavfi -i color=red:s=900x900 -frames:v 1 cover.png
     song() { ffmpeg -v error -y -f lavfi -i "sine=f=$3:d=3" -i cover.png -map 0 -map 1 -c:v copy -disposition:v attached_pic \
       -metadata title="$2" -metadata artist=Band -metadata album="È/É" "music/$1.flac"; }
+    song 1 One 440; song 2 Two 550
+    for i in 1 2; do ffmpeg -v error -y -i music/$i.flac -map 0 -c copy -metadata artist=Sync -metadata album=Me sync/$i.flac; done
     song 1 What 440; song 2 "What?" 880
     ffmpeg -v error -y -f lavfi -i sine=d=2 loose/tape.wav
     ffmpeg -v error -y -f lavfi -i sine=d=600 long/long.wav
-    chmod -R a+rX music loose long
+    chmod -R a+rX music loose long sync
+  '';
+  # sync folders, as if they were chosen in the app
+  sync = pkgs.writeText "sync.py" ''
+    import glob, json, os, sys
+    root, step = "/run/media/alice/IPOD", sys.argv[1]
+    [path] = glob.glob(os.path.expanduser("~/.local/share/ipod-companion/ipods/*.json"))
+    saved = json.load(open(path))
+    [copy] = glob.glob(root + "/.ipod-companion/computers/*.bin")
+    assert open(root + "/.ipod-companion/id").read().strip() == saved["ipod"]
+    assert b"folders" not in open(copy, "rb").read()
+    there = sorted(os.listdir(root + "/Music/Sync/Me")) if os.path.isdir(root + "/Music/Sync/Me") else []
+    if step == "choose":
+        saved["folders"], saved["auto"] = ["/tmp/sync"], True
+        json.dump(saved, open(path, "w"))
+    elif step == "synced":
+        assert saved["folders"] == ["/tmp/sync"] and len(saved["songs"]) == 2, saved
+        assert there == ["One.flac", "Two.flac", "cover.jpg"], there
+        os.unlink(path)  # the iPod still has it
+    print("sync ok:", step)
   '';
   pythonForMusic = pkgs.python3.withPackages (p: [ p.mutagen p.pillow ]);
   makeTheme = pkgs.writeShellScript "make-theme" ''
@@ -163,11 +183,23 @@ pkgs.testers.runNixOSTest {
         machine.wait_until_succeeds("pgrep -u alice gnome-shell", timeout=60)
         machine.sleep(12)
 
+    def repair(picture):
+        """After it was pulled out while the app wrote to it"""
+        machine.screenshot(picture)
+        machine.succeed("test -e /run/media/alice/IPOD/.ipod-companion/writing")
+        machine.succeed("grep ' /run/media/alice/IPOD ' /proc/mounts | grep -q ' rw,'")  # nothing upset the disk since
+        action("repair")
+        machine.wait_until_fails(MOUNTED, timeout=30)
+        machine.wait_until_succeeds(MOUNTED, timeout=60)
+        shown()
+        machine.fail("test -e /run/media/alice/IPOD/.ipod-companion/writing")
+        machine.succeed("grep ' /run/media/alice/IPOD ' /proc/mounts | grep -q ' rw,'")
+
     machine.wait_for_unit("multi-user.target")
     machine.succeed(
         "truncate -s 400M /var/ipod.img",
         "printf 'start=2048, size=40960, type=0\nstart=43008, type=b\n' | sfdisk /var/ipod.img",
-        "losetup -P /dev/loop7 /var/ipod.img && mkfs.vfat -F 32 -n IPOD /dev/loop7p2",
+        "losetup -P /dev/loop7 /var/ipod.img && mkfs.vfat -F 32 -n IPOD /dev/loop7p2; udevadm settle; sleep 1; udevadm settle",
         "mkdir -p /tmp/i && mount /dev/loop7p2 /tmp/i",
         "mkdir -p /tmp/i/.rockbox/wps /tmp/i/Music/Band/Album /tmp/i/Photos /tmp/i/iPod_Control/iTunes /tmp/i/Notes",
         "printf 'Target: ipodvideo\nMemory: 64\nVersion: 4.0\nFeatures: albumart:rtc:lcd_color\n' > /tmp/i/.rockbox/rockbox-info.txt",
@@ -253,13 +285,14 @@ pkgs.testers.runNixOSTest {
         machine.screenshot("6c-pulled-out")
         machine.succeed("${attach}")
         shown()
+        repair("6c2-interrupted")
         machine.succeed(user("${pkgs.python3}/bin/python3 -B ${themes} interrupted"))
         machine.succeed(user("${pkgs.python3}/bin/python3 -B ${themes} check"))
 
     with subtest("Adding music"):
         machine.succeed("${makeMusic}")
         machine.succeed(user("ipod-companion /tmp/music /tmp/loose"))
-        machine.wait_until_succeeds("test -e /run/media/alice/IPOD/Music/loose/tape.wav", timeout=60)
+        machine.wait_until_succeeds("test -e '/run/media/alice/IPOD/Music/Unknown Artist/loose/tape.wav'", timeout=60)
         shown()
         machine.sleep(3)
         machine.screenshot("6d-music")
@@ -268,6 +301,29 @@ pkgs.testers.runNixOSTest {
         machine.sleep(3)
         shown()
         machine.screenshot("6e-music-again")
+
+    with subtest("Syncing a folder when it is connected"):
+        def reconnect():
+            machine.succeed(user("gapplication action ${appId} quit"))
+            machine.wait_until_fails(OPEN, timeout=30)
+            machine.succeed("umount /run/media/alice/IPOD; sleep 1")
+            unplug()
+            machine.sleep(3)
+            machine.succeed("${attach}")
+            shown()
+
+        machine.succeed(user("${pythonForMusic}/bin/python3 ${sync} choose"))
+        reconnect()
+        machine.wait_until_succeeds("test -e /run/media/alice/IPOD/Music/Sync/Me/Two.flac", timeout=60)
+        shown()
+        machine.sleep(2)
+        machine.screenshot("6e2-synced")
+        machine.succeed(user("${pythonForMusic}/bin/python3 ${sync} synced"))
+        reconnect()
+        machine.sleep(3)
+        machine.screenshot("6e3-restored")
+        machine.succeed(user("${pythonForMusic}/bin/python3 ${sync} synced"))
+        machine.succeed("rm -r /run/media/alice/IPOD/Music/Sync")
 
     with subtest("Unplugging it while a song is copied"):
         machine.succeed(user("ipod-companion /tmp/long"))
@@ -278,10 +334,16 @@ pkgs.testers.runNixOSTest {
         machine.screenshot("6f-pulled-out")
         machine.succeed("${attach}")
         shown()
-        machine.succeed(user("${pythonForMusic}/bin/python3 -B ${music} $(test -e /run/media/alice/IPOD/.rockbox/ipod-companion.part && echo interrupted || echo gone)"))
         machine.succeed(user("ipod-companion /tmp/loose"))
-        machine.wait_until_fails("test -e /run/media/alice/IPOD/.rockbox/ipod-companion.part", timeout=30)
+        machine.sleep(2)
+        machine.fail("test -e /run/media/alice/IPOD/Music/Sync")  # nothing is written yet, not even by the sync
+        repair("6g-interrupted")
+        machine.wait_until_succeeds("test -e /run/media/alice/IPOD/Music/Sync/Me/Two.flac", timeout=60)
+        machine.fail("test -e /run/media/alice/IPOD/.rockbox/ipod-companion.part")
         shown()
+        machine.screenshot("6h-repaired")
+        machine.succeed("grep ' /run/media/alice/IPOD ' /proc/mounts | grep -q ' rw,'")
+        machine.succeed("rm -r /run/media/alice/IPOD/Music/Sync")
         machine.succeed(user("${pythonForMusic}/bin/python3 -B ${music} cleaned"))
 
     with subtest("Unplugging it without ejecting"):
@@ -342,7 +404,10 @@ pkgs.testers.runNixOSTest {
         unplug()
         machine.sleep(3)
         machine.succeed("${attach} SanDisk 0x0781")
-        machine.wait_until_succeeds(MOUNTED, timeout=60)
+        machine.sleep(12)
+        if machine.execute(MOUNTED)[0] != 0:  # GNOME can miss it after one was pulled out
+            machine.succeed(user("udisksctl mount -b /dev/sda2"))
+        machine.succeed(MOUNTED)
         machine.sleep(5)
         machine.fail(OPEN, "test -L /dev/ipod")
         unplug()

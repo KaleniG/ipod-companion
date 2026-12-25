@@ -14,8 +14,8 @@ or Apple's own software.
   with the most songs and the last song you played
 - **About your iPod**: model and generation, display, audio chip, memory, flash
   adapter, file system, Rockbox version, theme and features
-- **Adding music**: drop songs, albums, whole folders or zip files on the
-  window. Covers become ones Rockbox can show, names ones the iPod can store, and
+- **Uploading music**: drop songs, albums, whole folders or zip files on the
+  window, or choose folders to keep in sync. Covers become ones Rockbox can show, names ones the iPod can store, and
   songs that are already there are skipped (more below)
 - **Themes**: drop zip files or folders on the window to add them, see what
   each theme looks like, choose one, and remove the ones you don't want. It can
@@ -26,7 +26,8 @@ or Apple's own software.
   out of date, or when copying may stall (see below)
 - Follows your accent color, light and dark style
 
-The app only reads from your iPod, except for what you do in the Music and Themes tabs.
+The app only reads from your iPod, except for what you do in the Upload
+and Themes tabs, and a small folder with its settings (`.ipod-companion`).
 
 ## How it works
 
@@ -36,13 +37,13 @@ The song totals come from Rockbox's own database, so they are there at once.
 Without it (Apple's software, or a database that was never built) only the
 number of songs is shown. Sizes are the space files really take up.
 
-## Adding music
+## Uploading music
 
 Grown out of [ipod-sc](https://github.com/KaleniG/ipod-sc). Every song is prepared
 on the computer, one at a time, and then copied. Your own files are never changed.
 
-- **Folders**: `Music/Artist/Album/01 Title.flac`, from the tags, or the folders as
-  you dropped them. Two songs never overwrite each other: the second becomes `Title (2)`
+- **Folders**: `Music/Artist/Album/01 Title.flac`, always from the tags.
+  Without tags it is `Unknown Artist` and the folder the song was in. Two songs never overwrite each other: the second becomes `Title (2)`
 - **Names**: without the characters FAT32 can't store, and short enough for Rockbox
   (260 bytes for a whole path)
 - **Covers**: Rockbox only shows baseline JPEG, so PNG and progressive ones are
@@ -54,7 +55,38 @@ on the computer, one at a time, and then copied. Your own files are never change
   is on the iPod. They are found through Rockbox's database, so that is quick
 - **Finding new songs by itself**: Rockbox's own setting, which looks for changes when
   it starts. The app makes it offer a restart after you added songs
-- An interrupted copy never leaves half a song in your music
+- An interrupted copy never leaves half a song in your music. If the cable was pulled while
+  copying, the disk itself can be damaged, so the app offers to repair it before it writes more
+
+### Sync folders
+
+All the music in a sync folder goes to the iPod when you press *Sync Now*, or by itself
+with *Sync When Connected*. Hidden folders are left out.
+
+- Songs that are gone from the folders are only removed from the iPod after the app
+  asked you. If a folder is missing, empty or can't be read, its songs stay
+- Songs you uploaded by hand don't take part, unless the same song is in a sync folder
+- A song another computer syncs too is never offered for removal
+- Songs that changed on the computer are updated if *Replace Songs That Are Already
+  There* is on. The same goes for songs made with other choices for covers or shrinking
+- Songs you delete on the iPod come back with the next sync
+- If you stop syncing a folder, its songs stay on the iPod
+
+### Where the choices are kept
+
+Each computer has its own sync folders, cover size and other choices for each iPod:
+
+- on the computer in `~/.local/share/ipod-companion/ipods`, as readable JSON
+- on the iPod in `.ipod-companion/computers`, encrypted (AES-256-GCM). The key is made
+  from `/etc/machine-id` and your user, and never saved. If the computer loses its copy,
+  the app takes it back from the iPod. After a reinstall there is a new machine ID, so
+  that copy can't be read any more
+
+Next to each encrypted file is a list of keyed hashes of the songs that computer syncs, so
+another one can tell that a song is still needed. *Find New Songs by Itself* is Rockbox's
+own setting, so it is read from the iPod and the same on every computer.
+
+### Formats
 
 FLAC, M4A, MP3, Ogg Vorbis and Opus are prepared like this. The other kinds Rockbox
 plays (WAV, AIFF, WavPack, APE, Musepack, WMA and more) are copied as they are.

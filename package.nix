@@ -13,7 +13,7 @@ let
 in
 python3Packages.buildPythonApplication {
   pname = "ipod-companion";
-  version = "0.3.0";
+  version = "0.4.0";
   pyproject = true;
 
   # only what the app is made of, so editing the README doesn't rebuild it
@@ -23,7 +23,7 @@ python3Packages.buildPythonApplication {
   };
 
   build-system = [ python3Packages.setuptools ];
-  dependencies = with python3Packages; [ pygobject3 mutagen pillow ];
+  dependencies = with python3Packages; [ pygobject3 mutagen pillow cryptography ];
 
   nativeBuildInputs = [ wrapGAppsHook4 gobject-introspection ];
   buildInputs = [ gtk4 libadwaita ];

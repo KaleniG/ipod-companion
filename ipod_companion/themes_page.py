@@ -7,6 +7,7 @@ import traceback
 from gi.repository import Adw, Gdk, Gio, GLib, Graphene, Gsk, Gtk, Pango
 
 from . import preview, themes
+from .disk import writing
 from .widgets import BusyCard, drop_card, plural
 
 DATA = os.path.join(GLib.get_user_data_dir(), "ipod-companion")
@@ -242,7 +243,8 @@ class ThemesPage(Adw.Bin):
         def work():
             try:
                 # read again, because the page can still show how it was before the last change
-                result, error = task(themes.collect(root), progress), None
+                with writing(root):
+                    result, error = task(themes.collect(root), progress), None
             except Exception as e:
                 result, error = None, explain(e)
             GLib.idle_add(finish, result, error)

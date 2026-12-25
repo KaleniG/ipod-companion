@@ -30,6 +30,7 @@ import mutagen.mp4
 from PIL import Image, ImageChops, ImageOps
 
 from . import rockbox
+from .disk import PART, open_disk, writing
 from .themes import change_settings, current_settings, offer_restart, sync, write_file
 
 # what Rockbox plays; only the first ones have tags and covers handled here
@@ -42,7 +43,6 @@ COVER_NAMES = ("cover", "folder", "front", "album", "albumart")
 
 LONGEST_PATH = 240      # bytes, from the top of the iPod; leaves room for "/<HDD0>" and Rockbox's additions
 LONGEST_NAME = 120      # bytes of one folder or file
-PART = ".rockbox/ipod-companion.part"  # the song being copied; one place, so nothing stays behind for long
 AUTO_UPDATE = "tagcache_autoupdate"    # Rockbox's setting to look for new songs when it starts
 Image.MAX_IMAGE_PIXELS = 100_000_000
 
@@ -61,24 +61,22 @@ class Cancelled(Exception):
 
 @dataclass
 class Options:
-    by_tags: bool = True            # folders from the tags, or as they were dropped
     cover_size: int = 320           # pixels; 0 leaves covers as they are when Rockbox can show them
     smaller: bool = False           # high-resolution songs to 16 bit and at most 48 kHz
     replace: bool = False           # songs that are already on the iPod
 
     @classmethod
+    def parse(cls, saved):
+        return cls(**{k: type(v)(saved.get(k, v)) for k, v in vars(cls()).items()})
+
+    @classmethod
     def load(cls, path):
+        """What version 0.3 saved."""
         try:
             with open(path, encoding="utf-8") as f:
-                saved = json.load(f)
-            return cls(**{k: type(v)(saved.get(k, v)) for k, v in vars(cls()).items()})
+                return cls.parse(json.load(f))
         except (OSError, ValueError, TypeError, AttributeError):
             return cls()
-
-    def save(self, path):
-        os.makedirs(os.path.dirname(path), exist_ok=True)
-        with open(path, "w", encoding="utf-8") as f:
-            json.dump(vars(self), f)
 
 
 @dataclass
@@ -91,6 +89,14 @@ class Result:
     converted: int = 0
     covers: list = field(default_factory=list)      # cover files that were made
     cancelled: bool = False
+    lost: bool = False                              # the iPod was pulled out
+    entries: dict = field(default_factory=dict)     # file on the computer -> its entry, see entry()
+    # only when syncing
+    unchanged: int = 0
+    outdated: list = field(default_factory=list)    # names of songs that changed, but nothing is to be replaced
+    missing: list = field(default_factory=list)     # folders that aren't there or have no music
+    moved: list = field(default_factory=list)       # songs on the iPod whose tags changed, so they are elsewhere now
+    gone: dict = field(default_factory=dict)        # file that was on the computer -> the song on the iPod
 
 
 # ---- names
@@ -377,13 +383,17 @@ class _Covers:
             stem, extension = os.path.splitext(source.name.lower())
             if extension not in IMAGES or source.name.startswith("._"):
                 continue
-            key = source.path if source.member else "", source.relative.rpartition("/")[0]
+            key = self._place(source)
             rank = COVER_NAMES.index(stem) if stem in COVER_NAMES else len(COVER_NAMES)
             if key not in self.best or rank < self.best[key][0]:
                 self.best[key] = (rank, source)
 
+    @staticmethod
+    def _place(source):
+        return (source.path, source.relative.rpartition("/")[0]) if source.member else ("", os.path.dirname(source.path))
+
     def find(self, source):
-        key = source.path if source.member else "", source.relative.rpartition("/")[0]
+        key = self._place(source)
         found = self.best.get(key)
         if not found and not source.member:  # a single song that was dropped
             folder = os.path.dirname(source.path)
@@ -470,26 +480,33 @@ class _Library:
         return name.lower() in self._names(folder)
 
 
-def _destination(source, tags, options, extension):
-    """(folders, name) on the iPod, before making it short enough"""
+def _destination(source, tags):
+    """(folders, name) on the iPod, before making it short enough: always by artist and album"""
     stem = os.path.splitext(source.name)[0]
     folders = source.relative.split("/")[:-1]
-    if not options.by_tags or not (tags.artist or tags.album_artist):
-        # songs without tags stay in the folders they came in
-        return ["Music", *(clean(f) or "_" for f in folders)], clean(stem)
     artist = tags.album_artist or ("Various Artists" if tags.compilation else tags.artist)
+    album = tags.album
+    if not artist and not album and folders:
+        album = folders[-1]  # without tags, the folder says most
     title = clean(tags.title) or clean(stem)
     if tags.track and tags.album:
         disc = f"{tags.disc}-" if tags.discs > 1 or tags.disc > 1 else ""
         title = f"{disc}{tags.track:02d} {title}"
-    return ["Music", clean(artist) or "Unknown Artist", clean(tags.album) or "Unknown Album"], title
+    return ["Music", clean(artist) or "Unknown Artist", clean(album) or "Unknown Album"], title
 
 
 def _copy(root, source, path, step, cancelled):
     """Copy to another place on the iPod first, so there is never half a song in the music."""
-    temporary, target = os.path.join(root, PART), os.path.join(root, path)
+    # everything goes through this, so that a copy that ends late never touches an iPod that
+    # was pulled out and connected again at the same place meanwhile
+    with open_disk(root) as disk:
+        _copy_to(disk, root, source, path, step, cancelled)
+
+
+def _copy_to(disk, root, source, path, step, cancelled):
     try:
-        with open(source, "rb") as f, open(temporary, "wb") as out:
+        with open(source, "rb") as f, \
+                open(PART, "wb", opener=lambda name, flags: os.open(name, flags, 0o644, dir_fd=disk)) as out:
             while chunk := f.read(1 << 20):
                 if cancelled():
                     raise Cancelled
@@ -497,23 +514,20 @@ def _copy(root, source, path, step, cancelled):
                 step(len(chunk))
             out.flush()
             os.fsync(out.fileno())
-        os.makedirs(os.path.dirname(target), exist_ok=True)
-        os.replace(temporary, target)
+        os.makedirs(os.path.dirname(os.path.join(root, path)), exist_ok=True)
+        os.replace(PART, path, src_dir_fd=disk, dst_dir_fd=disk)
     except BaseException:
-        _forget_part(root)
+        try:
+            os.unlink(PART, dir_fd=disk)
+        except OSError:
+            pass
         raise
 
 
-def _forget_part(root):
-    """What a copy left behind that was interrupted."""
-    try:
-        os.unlink(os.path.join(root, PART))
-    except OSError:
-        pass
-
-
-def add(root, paths, options, progress=lambda share, name: None, cancelled=lambda: False, running=False):
-    """Prepare and copy everything that was dropped. Returns a Result. running: Rockbox is, in its USB mode."""
+def add(root, paths, options, progress=lambda share, name: None, cancelled=lambda: False, running=False,
+        gone=lambda: False):
+    """Prepare and copy everything that was dropped. Returns a Result. running: Rockbox is, in its USB mode.
+    gone: whether the iPod was pulled out meanwhile, even if it is back now."""
     result = Result()
     sources = []
     for path in paths:
@@ -524,7 +538,13 @@ def add(root, paths, options, progress=lambda share, name: None, cancelled=lambd
             sources += _listing(path)
         except (MusicError, OSError) as e:
             result.problems.append((os.path.basename(path), _why(e)))
-    covers = _Covers(sources)
+    _add_songs(root, _songs(sources, result), _Covers(sources), _Library(root), options, result, progress, cancelled, running,
+               gone)
+    return result
+
+
+def _songs(sources, result):
+    """The ones Rockbox can play"""
     songs = []
     for source in sources:
         if source.name.startswith("._"):
@@ -535,10 +555,17 @@ def add(root, paths, options, progress=lambda share, name: None, cancelled=lambd
             result.problems.append((source.name, "Rockbox can’t play this kind of file"))
         elif source.extension in PLAYABLE:
             songs.append(source)
+    return songs
 
-    _forget_part(root)
-    library = _Library(root)
-    lost = False
+
+def _add_songs(root, songs, covers, library, options, result, progress, cancelled, running, gone, tracked=None):
+    """tracked: file on the computer -> the song on the iPod that was made from it"""
+    if songs:
+        with writing(root):
+            _add_each(root, songs, covers, library, options, result, progress, cancelled, running, gone, tracked or {})
+
+
+def _add_each(root, songs, covers, library, options, result, progress, cancelled, running, gone, tracked):
     with tempfile.TemporaryDirectory(prefix="ipod-companion-", dir=_work_folder()) as work:
         for i, source in enumerate(songs):
             if cancelled():
@@ -546,8 +573,11 @@ def add(root, paths, options, progress=lambda share, name: None, cancelled=lambd
                 break
             progress(i / len(songs), source.name)
             try:
-                _add_one(root, source, covers, library, options, result, work,
-                         lambda share, at=i, name=source.name: progress((at + share) / len(songs), name), cancelled)
+                entry = _add_one(root, source, covers, library, options, result, work,
+                                 lambda share, at=i, name=source.name: progress((at + share) / len(songs), name),
+                                 cancelled, tracked.get(source.path))
+                if not source.member:
+                    result.entries[source.path] = entry
             except Cancelled:
                 result.cancelled = True
                 break
@@ -558,25 +588,159 @@ def add(root, paths, options, progress=lambda share, name: None, cancelled=lambd
             except MusicError as e:
                 result.problems.append((source.name, _why(e)))
             except OSError as e:
-                lost = e.errno in (errno.EIO, errno.ENODEV, errno.ENXIO)
-                if lost or not _connected(root):
+                result.lost = e.errno in (errno.EIO, errno.ENODEV, errno.ENXIO)
+                if e.errno == errno.EROFS:
+                    result.problems.append(("Your music", "your iPod can only be read now. It needs a repair"))
+                    return
+                if result.lost or not connected(root):
                     break
                 result.problems.append((source.name, _why(e)))
-    if lost or not _connected(root):
+    result.lost = result.lost or gone() or not connected(root)
+    if result.lost:
         result.problems.append(("Your music", "the connection to your iPod was lost"))
     elif result.added or result.replaced:
-        if running and updates_itself(root):
-            offer_restart(root)
-        sync(root)
+        _finish(root, running)
+
+
+def _finish(root, running):
+    if running and updates_itself(root):
+        offer_restart(root)
+    sync(root)
+
+
+# ---- sync folders
+
+def entry(source, path, cover=None, smaller=None):
+    """What is remembered about a synced song: size and time of the file on the computer, the song on the iPod,
+    and how that was made. cover: the size asked for, -1 without one, None if it isn't known; smaller: None if
+    it makes no difference for this song."""
+    try:
+        stat = os.stat(source)
+    except OSError as e:
+        raise MusicError(_why(e)) from e
+    return [stat.st_size, stat.st_mtime_ns, path, cover, smaller]
+
+
+def _folder_songs(folder):
+    """(sources, whether all of it could be read) of a sync folder. Hidden folders, like a disk's trash, are left out."""
+    sources, errors = [], []
+    top = os.path.abspath(folder)
+    for path, folders, names in os.walk(top, onerror=errors.append):
+        folders[:] = sorted(f for f in folders if not f.startswith("."))
+        for name in sorted(names):
+            full = os.path.join(path, name)
+            sources.append(Source(full, os.path.relpath(full, top).replace(os.sep, "/")))
+    return sources, not errors
+
+
+def sync_folders(root, folders, entries, options, progress=lambda share, name: None, cancelled=lambda: False,
+                 running=False, kept=lambda path: False, gone=lambda: False):
+    """Bring the songs in some folders to the iPod. Nothing is removed: what isn't in them any more is in the
+    result's gone, for the user to decide. entries: what was remembered last time. kept: songs others need."""
+    result = Result()
+    library = _Library(root)
+    found, everything, incomplete, wanted = {}, [], [], []
+    for folder in folders:
+        sources, complete = _folder_songs(folder)
+        if os.path.realpath(root).startswith(os.path.realpath(folder).rstrip("/") + "/"):
+            sources = [s for s in sources if not s.path.startswith(root.rstrip("/") + "/")]
+        songs = _songs([s for s in sources if s.path not in found], result)
+        if not any(s.extension in PLAYABLE for s in sources):
+            result.missing.append(folder)  # perhaps a disk that isn't connected
+        if not complete or folder in result.missing:
+            incomplete.append(folder)
+        everything += sources
+        found.update((source.path, source) for source in songs)
+
+    result.entries = dict(entries)
+    for path, source in found.items():
+        known = entries.get(path)
+        if not known or not library.exists(known[2]):
+            wanted.append(source)
+            continue
+        try:
+            changed = known[:2] != entry(path, "")[:2]
+        except MusicError as e:
+            result.problems.append((source.name, _why(e)))
+            continue
+        otherwise = known[3] not in (options.cover_size, -1) or known[4] not in (options.smaller, None)
+        if options.replace and (changed or otherwise):
+            wanted.append(source)
+        elif changed:
+            result.outdated.append(source.name)
+        else:
+            result.unchanged += 1
+
+    _add_songs(root, wanted, _Covers(everything), library, options, result, progress, cancelled, running, gone,
+               {path: known[2] for path, known in entries.items()})
+    if result.lost or result.cancelled:
+        return result
+
+    def lost_from(path):
+        return path not in found and not any(path.startswith(f.rstrip("/") + "/") for f in incomplete)
+    needed = {e[2].lower() for path, e in result.entries.items() if not lost_from(path)}
+    # a song that got other tags is in another place now
+    moved = [old for old in result.moved if old.lower() not in needed and not kept(old)]
+    if moved:
+        remove(root, moved, running)
+    for path in [p for p in result.entries if lost_from(p)]:
+        song = result.entries[path][2]
+        if song.lower() in needed or not library.exists(song) or kept(song):
+            del result.entries[path]
+        else:
+            result.gone[path] = song
     return result
 
 
-def _connected(root):
+def remove(root, paths, running=False):
+    """Delete songs from the iPod, with covers and folders nothing else needs."""
+    with writing(root):
+        for path in paths:
+            if path.startswith((".", "/")) or ".." in path.split("/") or \
+                    os.path.splitext(path)[1][1:].lower() not in PLAYABLE:
+                continue
+            folder = os.path.dirname(path)
+            for name in (path, os.path.splitext(path)[0] + ".jpg"):
+                _delete(os.path.join(root, name))
+            try:
+                names = os.listdir(os.path.join(root, folder))
+            except FileNotFoundError:
+                continue
+            if not any(os.path.splitext(n)[1][1:].lower() in PLAYABLE for n in names):
+                _delete(os.path.join(root, folder, "cover.jpg"))
+            _delete_empty(root, folder)
+        _finish(root, running)
+
+
+def _delete(path):
+    try:
+        os.unlink(path)
+    except FileNotFoundError:
+        pass
+
+
+def _delete_empty(root, folder):
+    while folder and folder != "Music":
+        try:
+            os.rmdir(os.path.join(root, folder))
+        except OSError:
+            return  # other songs are in it
+        folder = os.path.dirname(folder)
+
+
+def connected(root):
     return os.path.isdir(os.path.join(root, ".rockbox"))
 
 
-def _add_one(root, source, covers, library, options, result, work, progress, cancelled):
+def _add_one(root, source, covers, library, options, result, work, progress, cancelled, tracked=None):
+    """Returns the entry of the song. tracked: the song on the iPod that was made from this file earlier"""
     extension = "." + source.extension
+    if not (options.replace or tracked or source.member):
+        # most songs are there already, which their tags tell without copying anything
+        there = library.find(_tags_or_none(source.path))
+        if there:
+            result.present.append(source.name)
+            return _entry_of(source, there)
     song_file = os.path.join(work, "song" + extension)
     _fetch(source, song_file)
     if not os.path.getsize(song_file):
@@ -586,11 +750,17 @@ def _add_one(root, source, covers, library, options, result, work, progress, can
         raise MusicError("the file is damaged")
 
     there = library.find(tags)
+    if tracked and library.exists(tracked) and tracked != there:
+        if _is_same_song(os.path.join(root, tracked), tags, song_file):
+            there = tracked
+        else:
+            result.moved.append(tracked)
+    high = is_high_resolution(tags, song)
     if there and (there in library.new or not options.replace):  # the same song twice in what was dropped
         result.present.append(source.name)
-        return
+        return _entry_of(source, there)
 
-    converted = options.smaller and is_high_resolution(tags, song)
+    converted = options.smaller and high
     if converted:
         song_file = _convert(song_file, tags, work)
         _, song = read_tags(song_file)
@@ -611,15 +781,16 @@ def _add_one(root, source, covers, library, options, result, work, progress, can
     if there and there.lower().endswith(extension):
         path = there
     else:
-        folders, stem = _destination(source, tags, options, extension)
+        folders, stem = _destination(source, tags)
         path = _fit(folders, stem, extension)
         # another song with this name: one has to give way, never overwrite it
         number = 2
         while library.exists(path):
-            if _is_same_song(os.path.join(root, path), tags, song_file):
+            earlier = tracked and tracked.lower() == path.lower() and path not in library.new  # with other tags
+            if earlier or _is_same_song(os.path.join(root, path), tags, song_file):
                 if path in library.new or not options.replace:
                     result.present.append(source.name)
-                    return
+                    return _entry_of(source, path)
                 there = path
                 break
             path = _fit(folders, f"{shorten(stem, LONGEST_NAME - 6)} ({number})", extension)
@@ -645,6 +816,11 @@ def _add_one(root, source, covers, library, options, result, work, progress, can
         _write_cover(root, path, cover, library, result, bool(there))
     else:
         result.without_cover += 1
+    return _entry_of(source, path, options.cover_size if cover else -1, options.smaller if high else None)
+
+
+def _entry_of(source, path, cover=None, smaller=None):
+    return None if source.member else entry(source.path, path, cover, smaller)
 
 
 def _write_cover(root, path, cover, library, result, replaced):
@@ -685,22 +861,12 @@ def _tags_or_none(path):
 
 def undo(root, result):
     """Take back the songs that were just added."""
-    folders = set()
-    for path in [*result.added, *result.covers]:
-        try:
-            os.unlink(os.path.join(root, path))
-        except FileNotFoundError:
-            pass
-        folder = os.path.dirname(path)
-        while folder and folder != "Music":
-            folders.add(folder)
-            folder = os.path.dirname(folder)
-    for folder in sorted(folders, key=len, reverse=True):
-        try:
-            os.rmdir(os.path.join(root, folder))
-        except OSError:
-            pass  # other songs are in it
-    sync(root)
+    with writing(root):
+        for path in [*result.added, *result.covers]:
+            _delete(os.path.join(root, path))
+        for path in result.added:
+            _delete_empty(root, os.path.dirname(path))
+        sync(root)
 
 
 def updates_itself(root):
@@ -709,7 +875,8 @@ def updates_itself(root):
 
 
 def set_updates_itself(root, wanted, running):
-    change_settings(root, {AUTO_UPDATE: "on" if wanted else "off"}, (), running)
+    with writing(root):
+        change_settings(root, {AUTO_UPDATE: "on" if wanted else "off"}, (), running)
 
 
 def _work_folder():

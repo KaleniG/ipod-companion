@@ -17,7 +17,7 @@ SHORTCUTS = [
     ("Open in Files", "<Control>o"),
     ("Eject", "<Control>e"),
     ("Overview", "<Alt>1"),
-    ("Music", "<Alt>2"),
+    ("Upload", "<Alt>2"),
     ("Themes", "<Alt>3"),
     ("Keyboard Shortcuts", "<Control>question"),
     ("Close Window", "<Control>w"),
@@ -55,7 +55,7 @@ class Application(Adw.Application):
         self.set_accels_for_action("win.files", ["<Control>o"])
         self.set_accels_for_action("win.eject", ["<Control>e"])
         self.set_accels_for_action("win.page::overview", ["<Alt>1"])
-        self.set_accels_for_action("win.page::music", ["<Alt>2"])
+        self.set_accels_for_action("win.page::upload", ["<Alt>2"])
         self.set_accels_for_action("win.page::themes", ["<Alt>3"])
         self.set_accels_for_action("window.close", ["<Control>w"])
 

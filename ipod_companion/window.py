@@ -4,12 +4,12 @@ import traceback
 
 from gi.repository import Adw, Gdk, Gio, GLib, Gtk
 
-from . import APP_ID, device, music
+from . import APP_ID, device, disk, music
 from .models import feature_names
 from .report import gather
-from .music_page import MusicPage
 from .storage import ART, MEDIA, MUSIC, ORDER, OTHER, SYSTEM, THEMES, TITLES
 from .themes_page import DATA, ThemesPage
+from .upload_page import UploadPage
 from .widgets import IpodPicture, Ranking, StorageBar, Tile, chips, number, percent, plural
 
 POLL = 2             # seconds; only while waiting for something GIO doesn't announce
@@ -38,7 +38,10 @@ class Window(Adw.ApplicationWindow):
         self._settle = 0
         self._settle_timer = 0
         self.busy = False           # a page is changing files
-        self._wanted = []           # dropped too early: (page, paths) to add once the iPod is ready
+        self.interrupted = False    # it was pulled out while the app wrote to it
+        self._repairing = False
+        self._repaired = False      # just now
+        self._wanted = []           # to do once the iPod is ready: (page or None, function)
         self._readers = []          # threads
         self.new_theme = None       # chosen, but Rockbox has to restart to show it
 
@@ -79,8 +82,8 @@ class Window(Adw.ApplicationWindow):
         self.stack.add_named(self.status, "status")
         self.overview = Gtk.ScrolledWindow(hscrollbar_policy=Gtk.PolicyType.NEVER)
         self.pages.add_titled_with_icon(self.overview, "overview", "Overview", APP_ID + "-symbolic")
-        self.music = MusicPage(self)
-        self.music_tab = self.pages.add_titled_with_icon(self.music, "music", "Music", "audio-x-generic-symbolic")
+        self.upload = UploadPage(self)
+        self.upload_tab = self.pages.add_titled_with_icon(self.upload, "upload", "Upload", "folder-music-symbolic")
         self.themes = ThemesPage(self)
         self.themes_tab = self.pages.add_titled_with_icon(self.themes, "themes", "Themes",
                                                           "applications-graphics-symbolic")
@@ -111,7 +114,7 @@ class Window(Adw.ApplicationWindow):
         self.add_controller(drop)
 
         for name, callback in (("refresh", self._refresh), ("files", self._open_files),
-                               ("eject", self._eject), ("mount", self._mount), ("copies", self._open_copies)):
+                               ("eject", self._eject), ("mount", self._mount), ("repair", self._repair), ("copies", self._open_copies)):
             action = Gio.SimpleAction.new(name, None)
             action.connect("activate", callback)
             self.add_action(action)
@@ -167,7 +170,7 @@ class Window(Adw.ApplicationWindow):
 
     def _takes_files(self):
         return bool(self.stack.get_visible_child_name() == "overview" and self.themes_tab.get_visible()
-                    and self.report and not self.report.found.readonly)
+                    and self.report and not self.report.found.readonly and not self.interrupted)
 
     def _on_drag(self, *_):
         self.drop_hint.set_reveal_child(True)
@@ -196,22 +199,26 @@ class Window(Adw.ApplicationWindow):
         def sorted_out(kinds):
             # what is neither goes to the page being looked at, which explains it
             neither = "theme" if here is self.themes else "music"
-            for page, kind in ((self.music, "music"), (self.themes, "theme")):
+            for page, kind in ((self.upload, "music"), (self.themes, "theme")):
                 found = [p for p, k in zip(paths, kinds) if (k or neither) == kind]
                 if found:
-                    self._wanted.append((page, found))
-            self._add_wanted()
+                    self.when_ready(lambda page=page, found=found: page.add(found), page)
 
         threading.Thread(target=work, daemon=True).start()
         return True
 
-    def _add_wanted(self):
-        # until an iPod is connected and read, and one after the other
-        while self._wanted and not self.busy and self.stack.get_visible_child_name() == "overview":
-            page, paths = self._wanted.pop(0)
+    def when_ready(self, run, page=None):
+        """Do something once an iPod is connected and read, and nothing else is being done. page: to show for it"""
+        self._wanted.append((page, run))
+        self._do_wanted()
+
+    def _do_wanted(self):
+        while self._wanted and not self.busy and not self.interrupted and self.stack.get_visible_child_name() == "overview":
+            page, run = self._wanted.pop(0)
             if self._takes_files():
-                self.pages.set_visible_child(page)
-                page.add(paths)
+                if page:
+                    self.pages.set_visible_child(page)
+                run()
 
     def set_busy(self, busy):
         if busy and not self.busy:
@@ -220,7 +227,7 @@ class Window(Adw.ApplicationWindow):
         for name in ("refresh", "eject"):
             self.lookup_action(name).set_enabled(not busy and bool(self.report))
         if not busy and self._wanted:
-            GLib.idle_add(self._add_wanted)
+            GLib.idle_add(self._do_wanted)
 
     # ---- which iPod, and what state it is in
 
@@ -237,7 +244,11 @@ class Window(Adw.ApplicationWindow):
         self.found = self.report = None
         self._job += 1
         self.themes.set_ipod(None)
-        self.music.set_ipod(None)
+        self.upload.set_ipod(None)
+        self.interrupted = False
+        if found and self._repairing:
+            self._show_busy("Repairing Your iPod…", "Keep it connected. This can take a few minutes.")
+            return
         if found:
             if self._ejected or self._ejecting:
                 self._show_ejected()
@@ -323,7 +334,8 @@ class Window(Adw.ApplicationWindow):
 
     def _read(self):
         self._job += 1
-        job, found = self._job, self.found
+        job, found, repaired = self._job, self.found, self._repaired
+        self._repaired = False
         if not self.report:
             self._show_busy("Reading Your iPod…")
         self.lookup_action("refresh").set_enabled(False)
@@ -331,6 +343,11 @@ class Window(Adw.ApplicationWindow):
         def work():
             try:
                 report, error = gather(found, lambda: job != self._job), None
+                if report and repaired:
+                    disk.repaired(found.root)
+                if report and report.rockbox:
+                    report.extra["interrupted"] = disk.interrupted(found.root)
+                    report.extra["upload"] = self.upload.read(found)
             except Exception as e:  # an odd file must not leave the window waiting forever
                 report, error = None, getattr(e, "strerror", None) or str(e) or type(e).__name__
                 if not isinstance(e, OSError):
@@ -350,15 +367,21 @@ class Window(Adw.ApplicationWindow):
 
         self.start_reading(work)
 
-    def start_reading(self, work):
-        """Run work in a thread. While one runs, the iPod is in use and can't be ejected."""
-        thread = threading.Thread(target=work, daemon=True)
+    def start_reading(self, work, writes=False):
+        """Run work in a thread. While one runs, the iPod is in use and can't be ejected.
+
+        writes: also finish it when the app is closed
+        """
+        thread = threading.Thread(target=work, daemon=not writes)
         self._readers = [t for t in self._readers if t.is_alive()] + [thread]
         thread.start()
 
     def refresh_quietly(self):
         """The sizes changed; read them again without leaving the current page."""
         if self.found and self.report:
+            found = self.demo or device.find()
+            if found and found.root == self.found.root:
+                self.found = found  # it can have become read-only
             self._read()
 
     def _refresh(self, *_):
@@ -384,23 +407,29 @@ class Window(Adw.ApplicationWindow):
         self._sync_style(Adw.StyleManager.get_default())
         self._set_actions(True)
         self.set_busy(self.busy)
-        for tab in (self.music_tab, self.themes_tab):
+        self.interrupted = r.extra.get("interrupted", False)
+        for tab in (self.upload_tab, self.themes_tab):
             tab.set_visible(bool(r.rockbox))
         if r.rockbox:
             self.themes.set_ipod(r)
-            self.music.set_ipod(r)
+            self.upload.set_ipod(r)
             self._on_page()
         else:
             self.pages.set_visible_child_name("overview")
-        if r.found.usb.may_stall:
+        repair = self.interrupted or r.found.readonly
+        self.banner.set_button_label("Repair…" if repair and not self.demo else None)
+        self.banner.set_action_name("win.repair" if repair else None)
+        if self.interrupted:
+            self.banner.set_title("Your iPod was unplugged while it was written to. Repair it before you go on")
+        elif r.found.readonly:
+            self.banner.set_title("Your iPod can only be read. Its file system may need a repair")
+        elif r.found.usb.may_stall:
             self.banner.set_title("Copying to and from Rockbox may stall: transfers aren’t limited to "
                                   f"{device.SAFE_REQUEST_KB} KB")
-        elif r.found.readonly:
-            self.banner.set_title("Your iPod can only be read. Its file system may need a repair.")
-        self.banner.set_revealed(r.found.usb.may_stall or r.found.readonly)
+        self.banner.set_revealed(repair or r.found.usb.may_stall)
         self.stack.set_visible_child_name("overview")
         self._sync_tabs()
-        self._add_wanted()
+        self._do_wanted()
 
     def _hero(self, r):
         used = r.usage.total - r.usage.free
@@ -572,25 +601,76 @@ class Window(Adw.ApplicationWindow):
         self._mounted_by_us = True
         self._waited = 0
         self._show_connecting()
-        name = os.path.basename(found.partition)
 
-        def done(bus, result):
+        def done(error):
+            if error:
+                self._waited = AUTOMOUNT  # back to the button
+                self.toast(error)
+            self.sync()
+        self._udisks(found.partition, "Mount", done)
+
+    def _udisks(self, partition, method, done):
+        """Ask UDisks for something, then done(error or None)."""
+        def finish(bus, result):
             try:
-                bus.call_finish(result)
+                answer = bus.call_finish(result).unpack()
             except GLib.Error as e:
                 Gio.dbus_error_strip_remote_error(e)
-                self._waited = AUTOMOUNT  # back to the button
-                self.toast(e.message)
-            self.sync()
+                done(e.message)
+            else:
+                done("Not everything could be repaired" if answer == (False,) else None)
 
         try:
             bus = Gio.bus_get_sync(Gio.BusType.SYSTEM, None)
         except GLib.Error as e:
-            self.toast(e.message)
+            done(e.message)
             return
-        bus.call("org.freedesktop.UDisks2", f"/org/freedesktop/UDisks2/block_devices/{name}",
-                 "org.freedesktop.UDisks2.Filesystem", "Mount", GLib.Variant("(a{sv})", ({},)), None,
-                 Gio.DBusCallFlags.ALLOW_INTERACTIVE_AUTHORIZATION, 120 * 1000, None, done)
+        bus.call("org.freedesktop.UDisks2",
+                 "/org/freedesktop/UDisks2/block_devices/" + os.path.basename(partition),
+                 "org.freedesktop.UDisks2.Filesystem", method, GLib.Variant("(a{sv})", ({},)), None,
+                 Gio.DBusCallFlags.ALLOW_INTERACTIVE_AUTHORIZATION, GLib.MAXINT, None, finish)
+
+    def _repair(self, *_):
+        """Close the iPod's disk, repair its file system and open it again."""
+        if not self.found or self.demo or self.busy or self._repairing:
+            return
+        partition = self.found.partition
+        self._repairing = True
+        self._job += 1
+        self.themes.stop_reading()
+
+        def unmounted(error):
+            if error:
+                self._repairing = False
+                self.toast(error)
+                self._read()
+                return
+            self.sync()
+            self._udisks(partition, "Repair", repaired)
+
+        def repaired(error):
+            self._repaired = not error
+            if error:
+                self.toast(error)
+            self._udisks(partition, "Mount", mounted)
+
+        def mounted(_error):
+            self._repairing = False
+            self._waited = 0
+            if self._repaired:
+                self.toast("Your iPod is repaired")
+            self.sync()
+        self._when_idle(lambda: self._udisks(partition, "Unmount", unmounted))
+
+    def _when_idle(self, run):
+        """Do something once nothing reads the iPod any more."""
+        def check():
+            if any(t.is_alive() for t in self._readers):
+                return True
+            run()
+            return False
+        if check():
+            GLib.timeout_add(50, check)
 
     def _eject(self, *_):
         if not self.found or self.demo or self.busy:
@@ -606,14 +686,7 @@ class Window(Adw.ApplicationWindow):
         self._settle = SETTLE if self.found.usb.rockbox_mode else 0
         self._ejecting = True
         self.lookup_action("eject").set_enabled(False)
-
-        def when_idle():
-            if any(t.is_alive() for t in self._readers):
-                return True
-            self._eject_now(mount)
-            return False
-        if when_idle():
-            GLib.timeout_add(50, when_idle)
+        self._when_idle(lambda: self._eject_now(mount))
 
     def _eject_now(self, mount):
         operation = Gtk.MountOperation(parent=self)

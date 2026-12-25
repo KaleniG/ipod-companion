@@ -19,7 +19,7 @@ TITLES = {
     SYSTEM: "System", OTHER: "Other Files",
 }
 THEME_FOLDERS = {"wps", "backdrops", "fonts", "font", "icons", "themes"}
-SYSTEM_FOLDERS = {".rockbox", "ipod_control", "system volume information", ".trashes", ".spotlight-v100", ".fseventsd"}
+SYSTEM_FOLDERS = {".rockbox", ".ipod-companion", "ipod_control", "system volume information", ".trashes", ".spotlight-v100", ".fseventsd"}
 
 
 @dataclass

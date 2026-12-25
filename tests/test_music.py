@@ -7,6 +7,7 @@ import sys
 import tempfile
 import unittest
 import zipfile
+from unittest import mock
 
 import mutagen
 import mutagen.flac
@@ -15,7 +16,7 @@ from PIL import Image
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from ipod_companion import music, themes  # noqa: E402
+from ipod_companion import disk, music, themes  # noqa: E402
 from test_reading import make_database, read, write  # noqa: E402
 
 CODECS = {"flac": ["-c:a", "flac"], "m4a": ["-c:a", "aac"], "mp3": ["-c:a", "libmp3lame"], "opus": ["-c:a", "libopus"],
@@ -60,7 +61,7 @@ def audio(path):
                           capture_output=True, text=True).stdout
 
 
-class Music(unittest.TestCase):
+class Case(unittest.TestCase):
     def setUp(self):
         folder = tempfile.TemporaryDirectory()
         self.addCleanup(folder.cleanup)
@@ -79,6 +80,8 @@ class Music(unittest.TestCase):
         top = os.path.join(self.root, "Music")
         return sorted(os.path.relpath(os.path.join(d, n), top) for d, _, names in os.walk(top) for n in names)
 
+
+class Music(Case):
     def test_names(self):
         for name, wanted in (("AC/DC", "AC_DC"), ("What?", "What"), ("T.N.T.", "T.N.T"), ("a : b", "a b"), ("...", ""),
                              ("é", "é"), ("a\nb", "a_b"), ("  x  ", "x"), ("Who? ", "Who")):
@@ -158,14 +161,12 @@ class Music(unittest.TestCase):
         song(self.path("in/Who/What.flac"), tone=440, title="What", artist="Who", album="A")
         song(self.path("in/Who?/What?.flac"), tone=880, seconds=9, title="What?", artist="Who?", album="A")
         song(self.path("in/WHO/what.flac"), tone=990, seconds=5, title="what", artist="WHO", album="A")
-        for by_tags in (True, False):
-            result = self.add("in", by_tags=by_tags)
-            self.assertEqual((len(result.added), result.problems), (3, []))
-            sounds = {audio(os.path.join(self.root, p)) for p in result.added}
-            self.assertEqual(len(sounds), 3)
-            self.assertEqual(len({p.lower() for p in self.files()}), len(self.files()))
-            self.assertFalse(any(c in p for p in self.files() for c in '?:*"<>|'))
-            shutil.rmtree(os.path.join(self.root, "Music"))
+        result = self.add("in")
+        self.assertEqual((len(result.added), result.problems), (3, []))
+        sounds = {audio(os.path.join(self.root, p)) for p in result.added}
+        self.assertEqual(len(sounds), 3)
+        self.assertEqual(len({p.lower() for p in self.files()}), len(self.files()))
+        self.assertFalse(any(c in p for p in self.files() for c in '?:*"<>|'))
 
     def test_songs_that_only_look_the_same(self):
         song(self.path("in/1.flac"), tone=440, title="What", artist="Who", album="A")
@@ -211,11 +212,12 @@ class Music(unittest.TestCase):
         sound(self.path("other/Old Tape/c.wav"), 441)
         result = self.add("in", "other/Old Tape")
         self.assertEqual(result.problems, [])
-        self.assertEqual(self.files(), ["Band/Unknown Album/B.flac", "Band/Unknown Album/cover.jpg", "Old Tape/c.wav",
-                                        "in/Old Tape/a.flac", "in/Old Tape/c.wav"])
+        self.assertEqual(self.files(), ["Band/Unknown Album/B.flac", "Band/Unknown Album/cover.jpg",
+                                        "Unknown Artist/Old Tape/a.flac", "Unknown Artist/Old Tape/c (2).wav",
+                                        "Unknown Artist/Old Tape/c.wav"])
         # as long as the other one, but not the same
         sound(self.path("third/Old Tape/c.wav"), 442)
-        self.assertEqual(self.add("third/Old Tape").added, ["Music/Old Tape/c (2).wav"])
+        self.assertEqual(self.add("third/Old Tape").added, ["Music/Unknown Artist/Old Tape/c (3).wav"])
         self.assertEqual(self.add("third/Old Tape").present, ["c.wav"])
 
     def test_capitals_and_odd_files(self):
@@ -227,7 +229,7 @@ class Music(unittest.TestCase):
         write(self.pc, "in/._A.FLAC", b"x")
         write(self.pc, "in/notes.txt", b"x")
         result = self.add("in")
-        self.assertEqual(self.files(), ["in/A.flac"])
+        self.assertEqual(self.files(), ["Unknown Artist/in/A.flac"])
         self.assertEqual({n for n, _ in result.problems}, {"broken.flac", "empty.mp3", "bought.m4p", "big.dsf"})
 
     def test_discs_and_compilations(self):
@@ -247,8 +249,8 @@ class Music(unittest.TestCase):
             z.writestr("cover.jpg", picture())
             z.writestr("__MACOSX/._x.flac", b"x")
         self.assertEqual(music.kind(self.path("album.zip")), "music")
-        self.assertEqual(self.add("album.zip", by_tags=False).problems, [])
-        self.assertEqual(self.files(), ["album/cover.jpg", "album/x.flac"])
+        self.assertEqual(self.add("album.zip").problems, [])
+        self.assertEqual(self.files(), ["Band/Album/X.flac", "Band/Album/cover.jpg"])
         write(self.pc, "bad.zip", b"PK nothing")
         self.assertEqual(self.add("bad.zip").problems, [("bad.zip", "the file is damaged")])
 
@@ -284,7 +286,6 @@ class Music(unittest.TestCase):
         for n in range(3):
             song(self.path(f"in/{n}.flac"), picture(), title=f"S{n}", artist="Band", album="Album")
         write(self.root, "Music/Other/a.mp3")
-        write(self.root, music.PART, b"half a song")
         asked = []
 
         def cancelled():
@@ -296,6 +297,67 @@ class Music(unittest.TestCase):
         music.undo(self.root, result)
         self.assertEqual(self.files(), ["Other/a.mp3"])
         self.assertEqual(os.listdir(os.path.join(self.root, "Music")), ["Other"])
+
+    def test_interrupted(self):
+        mark = os.path.join(self.root, disk.MARK)
+        with disk.writing(self.root):
+            with disk.writing(self.root):  # two at the same time
+                self.assertTrue(os.path.exists(mark))
+            self.assertTrue(os.path.exists(mark))
+            self.assertFalse(disk.interrupted(self.root))  # it is this app
+        self.assertFalse(os.path.exists(mark) or disk.interrupted(self.root))
+        for left in (disk.MARK, disk.PART):
+            write(self.root, left, b"")
+            self.assertTrue(disk.interrupted(self.root))
+            disk.repaired(self.root)
+            self.assertFalse(disk.interrupted(self.root))
+        with mock.patch.object(disk, "_sync", lambda _: False):  # pulled out: not everything was written
+            with self.assertRaises(OSError), disk.writing(self.root):
+                raise OSError(errno.EIO, "Input/output error")
+        self.assertTrue(disk.interrupted(self.root))
+
+    def test_everything_is_marked(self):
+        seen = []
+        real = disk.writing
+
+        def writing(root):
+            seen.append(root)
+            return real(root)
+        song(self.path("lib/a.flac"), title="A", artist="B", album="C")
+        with mock.patch.object(music, "writing", writing):
+            result = self.add("lib")
+            music.undo(self.root, result)
+            music.sync_folders(self.root, [self.path("lib")], {}, music.Options())
+            music.remove(self.root, result.added)
+            music.set_updates_itself(self.root, True, False)
+            music.sync_folders(self.root, [self.path("gone")], {}, music.Options())  # nothing to do
+        self.assertEqual(len(seen), 5)
+        self.assertEqual((self.files(), os.path.exists(os.path.join(self.root, disk.MARK))), ([], False))
+
+    def test_connected_again_while_a_copy_ends(self):
+        song(self.path("a.flac"), title="A", artist="Band", album="Album")
+        asked = []
+
+        def cancelled():
+            asked.append(1)
+            if len(asked) == 3:  # while it is copied
+                self.assertTrue(os.path.exists(os.path.join(self.root, disk.PART)))
+                os.rename(self.root, self.root + "-before")
+                write(self.root, music.PART, b"left on the disk")
+            return len(asked) >= 3
+        result = music.add(self.root, [self.path("a.flac")], music.Options(), cancelled=cancelled, gone=lambda: True)
+        self.assertTrue(result.lost)
+        self.assertEqual(read(os.path.join(self.root, music.PART)), b"left on the disk")
+
+    def test_read_only(self):
+        for n in range(3):
+            song(self.path(f"in/{n}.flac"), title=f"S{n}", artist="Band", album="Album")
+        self.addCleanup(setattr, music, "_copy", music._copy)
+
+        def refused(*args):
+            raise OSError(errno.EROFS, "Read-only file system")
+        music._copy = refused
+        self.assertEqual(self.add("in").problems, [("Your music", "your iPod can only be read now. It needs a repair")])
 
     def test_full(self):
         for n in range(3):
@@ -328,10 +390,140 @@ class Music(unittest.TestCase):
     def test_options(self):
         path = self.path("music.json")
         self.assertEqual(music.Options.load(path), music.Options())
-        music.Options(by_tags=False, cover_size=0).save(path)
-        self.assertEqual(music.Options.load(path), music.Options(by_tags=False, cover_size=0))
+        write(self.pc, "music.json", b'{"by_tags": false, "cover_size": 0, "smaller": true}')  # from 0.3
+        self.assertEqual(music.Options.load(path), music.Options(cover_size=0, smaller=True))
         write(self.pc, "music.json", b'["odd"]')
         self.assertEqual(music.Options.load(path), music.Options())
+
+
+class Sync(Case):
+    entries = None
+
+    def sync(self, *folders, kept=lambda path: False, cancelled=lambda: False, **options):
+        result = music.sync_folders(self.root, [self.path(f) for f in folders or ("lib",)], self.entries or {},
+                                    music.Options(**options), kept=kept, cancelled=cancelled)
+        self.entries = result.entries
+        return result
+
+    def songs(self, *numbers, folder="lib", **tags):
+        for n in numbers:
+            song(self.path(f"{folder}/{n}.flac"), picture(), **{"title": f"S{n}", "artist": "Band", "album": "Album", **tags})
+
+    def test_sync(self):
+        self.songs(1, 2)
+        write(self.pc, "lib/.Trash-1000/files/old.mp3", b"thrown away")
+        first = self.sync()
+        self.assertEqual((len(first.added), first.problems, first.gone), (2, [], {}))
+        self.assertEqual(self.files(), ["Band/Album/S1.flac", "Band/Album/S2.flac", "Band/Album/cover.jpg"])
+        again = self.sync()
+        self.assertEqual((again.added, again.replaced, again.present, again.unchanged), ([], [], [], 2))
+        self.songs(3)
+        self.assertEqual(self.sync().added, ["Music/Band/Album/S3.flac"])
+        os.unlink(os.path.join(self.root, "Music/Band/Album/S3.flac"))  # deleted on the iPod: it comes back
+        self.assertEqual(self.sync().added, ["Music/Band/Album/S3.flac"])
+
+    def test_sync_gone(self):
+        self.songs(1, 2, 3)
+        self.songs(9, folder="hand")
+        self.add("hand")
+        self.sync()
+        os.unlink(self.path("lib/1.flac"))
+        os.rename(self.path("lib/2.flac"), self.path("lib/renamed.flac"))
+        result = self.sync()
+        self.assertEqual(result.gone, {self.path("lib/1.flac"): "Music/Band/Album/S1.flac"})
+        self.assertEqual(result.present, ["renamed.flac"])
+        self.assertEqual(self.sync().gone, result.gone)  # until it is decided
+        self.assertEqual(self.sync(kept=lambda path: path.endswith("S1.flac")).gone, {})
+        self.assertNotIn(self.path("lib/1.flac"), self.entries)
+        music.remove(self.root, result.gone.values())
+        self.assertEqual(self.files(), ["Band/Album/S2.flac", "Band/Album/S3.flac", "Band/Album/S9.flac",
+                                        "Band/Album/cover.jpg"])
+        music.remove(self.root, ["Music/Band/Album/S2.flac", "Music/Band/Album/S3.flac", "Music/Band/Album/S9.flac",
+                                 "../pc/lib/3.flac", ".rockbox/config.cfg", "Music"])
+        self.assertEqual((self.files(), os.listdir(os.path.join(self.root, "Music"))), ([], []))
+        self.assertTrue(os.path.exists(self.path("lib/3.flac")))
+        self.assertTrue(os.path.exists(os.path.join(self.root, ".rockbox/config.cfg")))
+
+    def test_sync_missing_folders(self):
+        self.songs(1)
+        self.songs(2, folder="disk")
+        self.sync("lib", "disk")
+        shutil.rmtree(self.path("disk"))
+        for _ in range(2):  # not there, then there but empty, like where a disk was
+            result = self.sync("lib", "disk")
+            self.assertEqual((result.gone, result.missing, len(self.entries)), ({}, [self.path("disk")], 2))
+            os.makedirs(self.path("disk"), exist_ok=True)
+        self.songs(1, folder="locked/a")
+        self.songs(2, folder="locked/b")
+        self.sync("locked")
+        real = os.scandir
+        self.addCleanup(setattr, os, "scandir", real)
+
+        def scandir(path):
+            if str(path).endswith("locked/b"):
+                raise PermissionError(errno.EACCES, "Permission denied", path)
+            return real(path)
+        os.scandir = scandir
+        self.assertEqual(self.sync("locked").gone.keys() & {self.path("locked/b/2.flac")}, set())
+
+    def test_sync_folders_in_each_other(self):
+        self.songs(1, folder="lib/a")
+        self.songs(1, folder="other")
+        result = self.sync("lib", "lib/a", "other")
+        self.assertEqual((len(result.added), len(result.present), len(self.entries)), (1, 1, 2))
+        shutil.rmtree(self.path("other"))
+        self.assertEqual(self.sync("lib").gone, {})  # the same song is still in the first one
+
+    def test_sync_changes(self):
+        self.songs(1, 2)
+        self.sync()
+        path = self.path("lib/1.flac")
+        file = mutagen.File(path)
+        file["title"], file["album"] = "New", "Other"
+        file.save()
+        result = self.sync()
+        self.assertEqual((result.outdated, result.added, result.gone), (["1.flac"], [], {}))
+        result = self.sync(replace=True)
+        self.assertEqual((result.added, result.replaced, result.unchanged), (["Music/Band/Other/New.flac"], [], 1))
+        self.assertEqual(self.files(), ["Band/Album/S2.flac", "Band/Album/cover.jpg", "Band/Other/New.flac",
+                                        "Band/Other/cover.jpg"])
+        # only the letters of the title: it stays where it was
+        file["title"] = "New?"
+        file.save()
+        self.assertEqual(self.sync(replace=True).replaced, ["Music/Band/Other/New.flac"])
+        self.assertEqual(music.read_tags(os.path.join(self.root, "Music/Band/Other/New.flac"))[0].title, "New?")
+        self.assertEqual(len(self.files()), 4)
+
+    def test_sync_other_choices(self):
+        self.songs(1)
+        sound(self.path("lib/high.flac"), rate=96000)
+        song(self.path("lib/plain.mp3"), title="P", artist="Q", album="R")
+        self.sync()
+        self.assertEqual(self.sync(cover_size=500).unchanged, 3)  # nothing is to be replaced
+        self.assertEqual(self.sync(cover_size=500, replace=True).replaced, ["Music/Band/Album/S1.flac"])
+        self.assertEqual(self.sync(cover_size=500, replace=True).unchanged, 3)
+        self.assertEqual(self.sync(cover_size=500, replace=True, smaller=True).replaced,
+                         ["Music/Unknown Artist/Unknown Album/high.flac"])
+        self.assertEqual(self.sync(cover_size=500, replace=True, smaller=True).unchanged, 3)
+
+    def test_sync_takes_over_what_is_there(self):
+        self.songs(1)
+        self.add("lib")
+        result = self.sync()
+        self.assertEqual((result.added, result.present, len(self.entries)), ([], ["1.flac"], 1))
+        self.assertEqual(self.sync(replace=True).replaced, ["Music/Band/Album/S1.flac"])  # once: it isn't known how it was made
+        self.assertEqual(self.sync(replace=True).unchanged, 1)
+        os.unlink(self.path("lib/1.flac"))
+        self.songs(2)
+        self.assertEqual(list(self.sync().gone.values()), ["Music/Band/Album/S1.flac"])
+
+    def test_sync_stopped(self):
+        self.songs(1, 2, 3)
+        result = self.sync(cancelled=lambda: len(self.files()) > 1)
+        self.assertEqual((result.cancelled, len(self.entries)), (True, 1))
+        os.unlink(self.path("lib/1.flac"))
+        self.assertEqual(self.sync(cancelled=lambda: True).gone, {})
+        self.assertEqual(len(self.sync().gone), 1)
 
 
 if __name__ == "__main__":

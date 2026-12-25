@@ -1,6 +1,6 @@
 """Everything the window shows, gathered in one go away from the interface."""
 import os
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 from . import device, models, rockbox, storage
 
@@ -14,6 +14,7 @@ class Report:
     library: rockbox.Library | None
     last_song: tuple | None
     usage: storage.Usage
+    extra: dict = field(default_factory=dict)  # what the pages read for themselves
 
 
 def gather(found, cancelled=lambda: False):
