@@ -1,7 +1,7 @@
 # iPod Companion
 
 A GTK4 + libadwaita app for GNOME that opens when you connect an iPod, shows
-what is on it, adds music and manages its Rockbox themes. Works with iPods running [Rockbox](https://www.rockbox.org)
+what is on it, adds, plays and tidies music, and manages playlists and Rockbox themes. Works with iPods running [Rockbox](https://www.rockbox.org)
 or Apple's own software.
 
 ## Features
@@ -17,6 +17,10 @@ or Apple's own software.
 - **Uploading music**: drop songs, albums, whole folders or zip files on the
   window, or choose folders to keep in sync. Covers become ones Rockbox can show, names ones the iPod can store, and
   songs that are already there are skipped (more below)
+- **Your songs**: search, sort and play everything on the iPod, delete songs one by
+  one, many or all at once, and try new ones apart from the rest (more below)
+- **Similar songs**: asks whether two alike songs should become one, and remembers it
+- **Playlists**: make, change and delete them. Rockbox shows them in its own menu
 - **Themes**: drop zip files or folders on the window to add them, see what
   each theme looks like, choose one, and remove the ones you don't want. It can
   also clean up what removed themes left behind (more below)
@@ -26,8 +30,8 @@ or Apple's own software.
   out of date, or when copying may stall (see below)
 - Follows your accent color, light and dark style
 
-The app only reads from your iPod, except for what you do in the Upload
-and Themes tabs, and a small folder with its settings (`.ipod-companion`).
+The app only reads from your iPod, except for what you do in the other
+tabs, and a small folder with its settings (`.ipod-companion`).
 
 ## How it works
 
@@ -69,7 +73,8 @@ with *Sync When Connected*. Hidden folders are left out.
 - A song another computer syncs too is never offered for removal
 - Songs that changed on the computer are updated if *Replace Songs That Are Already
   There* is on. The same goes for songs made with other choices for covers or shrinking
-- Songs you delete on the iPod come back with the next sync
+- Songs you delete in the Music tab stay away. *Deleted Songs* in the Upload tab lets them
+  come back. Songs deleted in another way, for example with Files, come back by themselves
 - If you stop syncing a folder, its songs stay on the iPod
 
 ### Where the choices are kept
@@ -90,6 +95,32 @@ own setting, so it is read from the iPod and the same on every computer.
 
 FLAC, M4A, MP3, Ogg Vorbis and Opus are prepared like this. The other kinds Rockbox
 plays (WAV, AIFF, WavPack, APE, Musepack, WMA and more) are copied as they are.
+
+## Music
+
+- **Search** looks at everything: title, artist, album, length (`3:45`), date (`2026-07-16` or
+  `july 2026`), kind (`synced`, `uploaded`, `temporary`) and format (`flac`)
+- **Temporary songs**: drop music on this tab, or use *Try Songs*. It goes to a folder of
+  its own, `Temporary`, with a playlist *Temporary Songs*. Songs you already have are skipped. *Keep*
+  moves a song to the others, and so does uploading or syncing it
+- **Deleting** never touches the files on your computer. *Delete All Music and Playlists* leaves
+  themes, settings and other files alone
+- **Playing** happens on the computer. A song needs far less than the iPod can deliver
+
+### Similar songs
+
+After an upload or a sync, and for songs that were there before, the app looks for the same title
+by the same artist, also when it is written differently (`A & B`, `A feat. B`) or is another
+version (live, acoustic, instrumental, remastered). For each pair you can keep one, keep both or
+decide later. The one you keep takes the place of the other in playlists, and the other isn't copied
+again. *Similar Songs* in the menu lists what is waiting and what you decided. The answers are on
+the iPod, in `.ipod-companion/choices.json`, so other computers know them too.
+
+## Playlists
+
+They are `.m3u8` files in Rockbox's playlist folder (`/Playlists`), made of songs that are on the
+iPod. Moving, merging or deleting songs in the app keeps them right. Older `.m3u` files are
+shown too and become `.m3u8` when you change them.
 
 ## Themes
 

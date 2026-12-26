@@ -84,10 +84,10 @@ class Computer(unittest.TestCase):
 
     def test_synced_by_others(self):
         setup = self.new(self.one)
-        self.assertFalse(computer.synced_by_others(self.ipod, setup.ipod, "Music/A/B/X.flac"))
+        self.assertFalse(computer.synced_by_others(self.ipod, setup.ipod)("Music/A/B/X.flac"))
         self.be(b"2" * 32)
-        self.assertTrue(computer.synced_by_others(self.ipod, setup.ipod, "Music/a/b/x.FLAC"))
-        self.assertFalse(computer.synced_by_others(self.ipod, setup.ipod, "Music/A/B/Y.flac"))
+        self.assertTrue(computer.synced_by_others(self.ipod, setup.ipod)("Music/a/b/x.FLAC"))
+        self.assertFalse(computer.synced_by_others(self.ipod, setup.ipod)("Music/A/B/Y.flac"))
 
     def test_erased_ipod(self):
         setup = self.new(self.one)

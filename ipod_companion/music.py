@@ -29,8 +29,10 @@ import mutagen.mp3
 import mutagen.mp4
 from PIL import Image, ImageChops, ImageOps
 
-from . import rockbox
+from . import playlists, rockbox
+from .choices import Choices
 from .disk import PART, open_disk, writing
+from .library import TEMPORARY, identity, is_temporary, same
 from .themes import change_settings, current_settings, offer_restart, sync, write_file
 
 # what Rockbox plays; only the first ones have tags and covers handled here
@@ -43,6 +45,7 @@ COVER_NAMES = ("cover", "folder", "front", "album", "albumart")
 
 LONGEST_PATH = 240      # bytes, from the top of the iPod; leaves room for "/<HDD0>" and Rockbox's additions
 LONGEST_NAME = 120      # bytes of one folder or file
+MERGED = "merged"       # in an entry: another song stands for this one, see choices
 AUTO_UPDATE = "tagcache_autoupdate"    # Rockbox's setting to look for new songs when it starts
 Image.MAX_IMAGE_PIXELS = 100_000_000
 
@@ -57,6 +60,10 @@ class Full(MusicError):
 
 class Cancelled(Exception):
     pass
+
+
+class LeftOut(Exception):
+    """The song was deleted from the iPod, and a sync doesn't bring it back."""
 
 
 @dataclass
@@ -90,12 +97,16 @@ class Result:
     covers: list = field(default_factory=list)      # cover files that were made
     cancelled: bool = False
     lost: bool = False                              # the iPod was pulled out
+    tags: dict = field(default_factory=dict)        # song on the iPod -> (title, artist, album, seconds)
+    promoted: list = field(default_factory=list)    # names of songs that were temporary until now
+    left_out: list = field(default_factory=list)    # names of songs that were deleted and don't come back
+    brought_back: list = field(default_factory=list)  # deleted songs that were uploaded by hand again
     entries: dict = field(default_factory=dict)     # file on the computer -> its entry, see entry()
     # only when syncing
     unchanged: int = 0
     outdated: list = field(default_factory=list)    # names of songs that changed, but nothing is to be replaced
     missing: list = field(default_factory=list)     # folders that aren't there or have no music
-    moved: list = field(default_factory=list)       # songs on the iPod whose tags changed, so they are elsewhere now
+    moved: dict = field(default_factory=dict)       # songs whose tags changed: where they were -> where they are now
     gone: dict = field(default_factory=dict)        # file that was on the computer -> the song on the iPod
 
 
@@ -435,35 +446,34 @@ def _fetch(source, target):
 
 # ---- the iPod
 
-def _same(text):
-    # signs count: "What" and "What?" can be two songs
-    return " ".join(unicodedata.normalize("NFKC", text).casefold().split())
-
-
 class _Library:
     """The songs that are already there: by tags from Rockbox's database, and by path."""
 
-    def __init__(self, root):
+    def __init__(self, root, songs=None):
+        """songs: from library.read(), which also knows the ones Rockbox hasn't seen yet"""
         self.root = root
         self.songs = {}
-        for path, artist, title, album, seconds in rockbox.songs(root):
-            self.songs.setdefault((_same(artist), _same(title), _same(album)), []).append((path, seconds))
+        for path, artist, title, album, seconds in (rockbox.songs(root) if songs is None else
+                                                    ((s.path, s.artist, s.title, s.album, s.seconds) for s in songs)):
+            self.songs.setdefault((same(artist), same(title), same(album)), []).append((path, seconds))
         self.new = set()  # added just now
         self.used = {}  # folder -> names in it, lowercase
 
     def find(self, tags):
         """The path of this song, or None"""
-        if not tags.title:
-            return None
-        for path, seconds in self.songs.get((_same(tags.artist), _same(tags.title), _same(tags.album)), ()):
-            if (not tags.seconds or not seconds or abs(seconds - tags.seconds) < 2) and self.exists(path):
-                return path
-        return None
+        return self.find_id(identity(tags.title, tags.artist, tags.album, tags.seconds), tags.seconds) if tags.title else None
+
+    def find_id(self, song, exactly=None):
+        title, artist, album, seconds = song
+        seconds = seconds if exactly is None else exactly
+        found = [path for path, length in self.songs.get((same(artist), same(title), same(album)), ())
+                 if (not seconds or not length or abs(length - seconds) < 2) and self.exists(path)]
+        return min(found, key=is_temporary, default=None)
 
     def add(self, tags, path):
         self.new.add(path)
         if tags.title:
-            self.songs.setdefault((_same(tags.artist), _same(tags.title), _same(tags.album)), []).append((path, tags.seconds))
+            self.songs.setdefault((same(tags.artist), same(tags.title), same(tags.album)), []).append((path, tags.seconds))
         folder, _, name = path.rpartition("/")
         self._names(folder).add(name.lower())
 
@@ -475,15 +485,19 @@ class _Library:
                 self.used[folder.lower()] = set()
         return self.used[folder.lower()]
 
+    def forget(self, path):
+        folder, _, name = path.rpartition("/")
+        self._names(folder).discard(name.lower())
+        self._names(folder).discard((os.path.splitext(name)[0] + ".jpg").lower())
+
     def exists(self, path):
         folder, _, name = path.rpartition("/")
         return name.lower() in self._names(folder)
 
 
-def _destination(source, tags):
+def _destination(name, folders, tags, top):
     """(folders, name) on the iPod, before making it short enough: always by artist and album"""
-    stem = os.path.splitext(source.name)[0]
-    folders = source.relative.split("/")[:-1]
+    stem = os.path.splitext(name)[0]
     artist = tags.album_artist or ("Various Artists" if tags.compilation else tags.artist)
     album = tags.album
     if not artist and not album and folders:
@@ -492,7 +506,7 @@ def _destination(source, tags):
     if tags.track and tags.album:
         disc = f"{tags.disc}-" if tags.discs > 1 or tags.disc > 1 else ""
         title = f"{disc}{tags.track:02d} {title}"
-    return ["Music", clean(artist) or "Unknown Artist", clean(album) or "Unknown Album"], title
+    return [top, clean(artist) or "Unknown Artist", clean(album) or "Unknown Album"], title
 
 
 def _copy(root, source, path, step, cancelled):
@@ -525,9 +539,10 @@ def _copy_to(disk, root, source, path, step, cancelled):
 
 
 def add(root, paths, options, progress=lambda share, name: None, cancelled=lambda: False, running=False,
-        gone=lambda: False):
+        gone=lambda: False, songs=None, choices=None, temporary=False):
     """Prepare and copy everything that was dropped. Returns a Result. running: Rockbox is, in its USB mode.
-    gone: whether the iPod was pulled out meanwhile, even if it is back now."""
+    gone: whether the iPod was pulled out meanwhile, even if it is back now. songs: what is on it, from
+    library.read(). temporary: only to try them, so they are stored apart from the others."""
     result = Result()
     sources = []
     for path in paths:
@@ -538,9 +553,18 @@ def add(root, paths, options, progress=lambda share, name: None, cancelled=lambd
             sources += _listing(path)
         except (MusicError, OSError) as e:
             result.problems.append((os.path.basename(path), _why(e)))
-    _add_songs(root, _songs(sources, result), _Covers(sources), _Library(root), options, result, progress, cancelled, running,
-               gone)
+    rules = _Rules(choices or Choices(), temporary=temporary, by_hand=True)
+    _add_songs(root, _songs(sources, result), _Covers(sources), _Library(root, songs), options, result, progress, cancelled,
+               running, gone, rules)
     return result
+
+
+@dataclass
+class _Rules:
+    """How to treat songs that need more than copying"""
+    choices: Choices
+    temporary: bool = False
+    by_hand: bool = False       # uploaded on purpose, so also when it was deleted before
 
 
 def _songs(sources, result):
@@ -558,14 +582,15 @@ def _songs(sources, result):
     return songs
 
 
-def _add_songs(root, songs, covers, library, options, result, progress, cancelled, running, gone, tracked=None):
+def _add_songs(root, songs, covers, library, options, result, progress, cancelled, running, gone, rules, tracked=None):
     """tracked: file on the computer -> the song on the iPod that was made from it"""
     if songs:
         with writing(root):
-            _add_each(root, songs, covers, library, options, result, progress, cancelled, running, gone, tracked or {})
+            _add_each(root, songs, covers, library, options, result, progress, cancelled, running, gone, rules,
+                      tracked or {})
 
 
-def _add_each(root, songs, covers, library, options, result, progress, cancelled, running, gone, tracked):
+def _add_each(root, songs, covers, library, options, result, progress, cancelled, running, gone, rules, tracked):
     with tempfile.TemporaryDirectory(prefix="ipod-companion-", dir=_work_folder()) as work:
         for i, source in enumerate(songs):
             if cancelled():
@@ -575,12 +600,17 @@ def _add_each(root, songs, covers, library, options, result, progress, cancelled
             try:
                 entry = _add_one(root, source, covers, library, options, result, work,
                                  lambda share, at=i, name=source.name: progress((at + share) / len(songs), name),
-                                 cancelled, tracked.get(source.path))
-                if not source.member:
+                                 cancelled, rules, tracked.get(source.path))
+                if entry:
                     result.entries[source.path] = entry
+                else:
+                    result.entries.pop(source.path, None)
             except Cancelled:
                 result.cancelled = True
                 break
+            except LeftOut:
+                result.left_out.append(source.name)
+                result.entries.pop(source.path, None)
             except Full as e:
                 left = len(songs) - i - 1
                 result.problems.append((source.name if not left else f"{source.name} and {left} more", str(e)))
@@ -598,11 +628,12 @@ def _add_each(root, songs, covers, library, options, result, progress, cancelled
     result.lost = result.lost or gone() or not connected(root)
     if result.lost:
         result.problems.append(("Your music", "the connection to your iPod was lost"))
-    elif result.added or result.replaced:
+    elif result.added or result.replaced or result.promoted:
         _finish(root, running)
 
 
 def _finish(root, running):
+    playlists.update_temporary(root)
     if running and updates_itself(root):
         offer_restart(root)
     sync(root)
@@ -634,11 +665,11 @@ def _folder_songs(folder):
 
 
 def sync_folders(root, folders, entries, options, progress=lambda share, name: None, cancelled=lambda: False,
-                 running=False, kept=lambda path: False, gone=lambda: False):
+                 running=False, kept=lambda path: False, gone=lambda: False, songs=None, choices=None):
     """Bring the songs in some folders to the iPod. Nothing is removed: what isn't in them any more is in the
     result's gone, for the user to decide. entries: what was remembered last time. kept: songs others need."""
     result = Result()
-    library = _Library(root)
+    library = _Library(root, songs)
     found, everything, incomplete, wanted = {}, [], [], []
     for folder in folders:
         sources, complete = _folder_songs(folder)
@@ -663,8 +694,11 @@ def sync_folders(root, folders, entries, options, progress=lambda share, name: N
         except MusicError as e:
             result.problems.append((source.name, _why(e)))
             continue
-        otherwise = known[3] not in (options.cover_size, -1) or known[4] not in (options.smaller, None)
-        if options.replace and (changed or otherwise):
+        merged = known[4] == MERGED
+        otherwise = not merged and (known[3] not in (options.cover_size, -1) or known[4] not in (options.smaller, None))
+        if merged and changed:
+            wanted.append(source)  # it can be another song now
+        elif options.replace and (changed or otherwise):
             wanted.append(source)
         elif changed:
             result.outdated.append(source.name)
@@ -672,7 +706,7 @@ def sync_folders(root, folders, entries, options, progress=lambda share, name: N
             result.unchanged += 1
 
     _add_songs(root, wanted, _Covers(everything), library, options, result, progress, cancelled, running, gone,
-               {path: known[2] for path, known in entries.items()})
+               _Rules(choices or Choices()), {path: known[2] for path, known in entries.items() if known[4] != MERGED})
     if result.lost or result.cancelled:
         return result
 
@@ -680,28 +714,36 @@ def sync_folders(root, folders, entries, options, progress=lambda share, name: N
         return path not in found and not any(path.startswith(f.rstrip("/") + "/") for f in incomplete)
     needed = {e[2].lower() for path, e in result.entries.items() if not lost_from(path)}
     # a song that got other tags is in another place now
-    moved = [old for old in result.moved if old.lower() not in needed and not kept(old)]
+    moved = {old: new for old, new in result.moved.items() if old.lower() not in needed and not kept(old)}
     if moved:
         remove(root, moved, running)
     for path in [p for p in result.entries if lost_from(p)]:
         song = result.entries[path][2]
-        if song.lower() in needed or not library.exists(song) or kept(song):
+        if result.entries[path][4] == MERGED or song.lower() in needed or not library.exists(song) or kept(song):
             del result.entries[path]
         else:
             result.gone[path] = song
     return result
 
 
-def remove(root, paths, running=False):
-    """Delete songs from the iPod, with covers and folders nothing else needs."""
+def remove(root, paths, running=False, progress=lambda share, name: None, cancelled=lambda: False):
+    """Delete songs from the iPod, with covers and folders nothing else needs. Returns the ones that are gone.
+
+    paths: songs, or a dictionary with the song that takes the place of each one in playlists.
+    """
+    deleted = []
     with writing(root):
-        for path in paths:
+        for i, path in enumerate(paths):
+            if cancelled():
+                break
+            progress(i / len(paths), os.path.basename(path))
             if path.startswith((".", "/")) or ".." in path.split("/") or \
                     os.path.splitext(path)[1][1:].lower() not in PLAYABLE:
                 continue
             folder = os.path.dirname(path)
             for name in (path, os.path.splitext(path)[0] + ".jpg"):
                 _delete(os.path.join(root, name))
+            deleted.append(path)
             try:
                 names = os.listdir(os.path.join(root, folder))
             except FileNotFoundError:
@@ -709,7 +751,76 @@ def remove(root, paths, running=False):
             if not any(os.path.splitext(n)[1][1:].lower() in PLAYABLE for n in names):
                 _delete(os.path.join(root, folder, "cover.jpg"))
             _delete_empty(root, folder)
+        playlists.changed(root, {p: paths[p] if isinstance(paths, dict) else None for p in deleted})
         _finish(root, running)
+    return deleted
+
+
+def wipe(root, paths, running=False, progress=lambda share, name: None, cancelled=lambda: False):
+    """Delete all music and playlists. paths: all songs"""
+    with writing(root):
+        deleted = remove(root, paths, running, progress, cancelled)
+        if not cancelled():
+            playlists.delete(root, [p.file for p in playlists.read(root, [])])
+    return deleted
+
+
+def merge(root, gone, stays, songs=None, running=False):
+    """Two songs become one: delete one, and put the other in its place in playlists. Returns where that one is now."""
+    with writing(root):
+        if is_temporary(stays) and not is_temporary(gone):
+            stays = keep(root, [stays], [s for s in songs or [] if s.path != gone])[stays]
+        remove(root, {gone: stays}, running)
+    return stays
+
+
+def keep(root, paths, songs=None, running=False):
+    """Make temporary songs permanent. Returns where they are now: old path -> new path"""
+    moved = {}
+    with writing(root):
+        library = _Library(root, songs)
+        for path in paths:
+            if is_temporary(path) and library.exists(path):
+                moved[path] = _keep_one(root, path, library)
+        _finish(root, running)
+    return moved
+
+
+def _keep_one(root, path, library):
+    tags = _tags_or_none(os.path.join(root, path))
+    there = library.find(tags)
+    target = there if there and not is_temporary(there) else _move_to_music(root, path, tags, library)
+    _delete(os.path.join(root, path))
+    folder, own = os.path.dirname(path), os.path.splitext(path)[0] + ".jpg"
+    _delete(os.path.join(root, own))
+    if not any(os.path.splitext(n)[1][1:].lower() in PLAYABLE for n in os.listdir(os.path.join(root, folder))):
+        _delete(os.path.join(root, folder, "cover.jpg"))
+    _delete_empty(root, folder)
+    library.forget(path)
+    playlists.changed(root, {path: target})
+    return target
+
+
+def _move_to_music(root, path, tags, library):
+    folder, name = os.path.split(path)
+    extension = os.path.splitext(name)[1]
+    folders, stem = _destination(name, folder.split("/"), tags, "Music")
+    if not (tags.artist or tags.album or tags.album_artist):
+        folders = ["Music", *folder.split("/")[1:]]  # they were named when it was copied
+    target, number = _fit(folders, stem, extension), 2
+    while library.exists(target):
+        target = _fit(folders, f"{shorten(stem, LONGEST_NAME - 6)} ({number})", extension)
+        number += 1
+    os.makedirs(os.path.dirname(os.path.join(root, target)), exist_ok=True)
+    os.rename(os.path.join(root, path), os.path.join(root, target))
+    library.add(tags, target)
+    own = os.path.splitext(path)[0] + ".jpg"
+    for cover in (own, f"{folder}/cover.jpg"):
+        data = _read(Source(os.path.join(root, cover), ""))
+        if data:
+            _write_cover(root, target, data, library, Result(), False)
+            break
+    return target
 
 
 def _delete(path):
@@ -732,15 +843,14 @@ def connected(root):
     return os.path.isdir(os.path.join(root, ".rockbox"))
 
 
-def _add_one(root, source, covers, library, options, result, work, progress, cancelled, tracked=None):
+def _add_one(root, source, covers, library, options, result, work, progress, cancelled, rules, tracked=None):
     """Returns the entry of the song. tracked: the song on the iPod that was made from this file earlier"""
     extension = "." + source.extension
     if not (options.replace or tracked or source.member):
         # most songs are there already, which their tags tell without copying anything
-        there = library.find(_tags_or_none(source.path))
+        there, merged = _look_up(source, _tags_or_none(source.path), library, result, rules)
         if there:
-            result.present.append(source.name)
-            return _entry_of(source, there)
+            return _present(root, source, there, merged, library, result, rules)
     song_file = os.path.join(work, "song" + extension)
     _fetch(source, song_file)
     if not os.path.getsize(song_file):
@@ -749,16 +859,19 @@ def _add_one(root, source, covers, library, options, result, work, progress, can
     if source.extension in TAGGED and song is None:
         raise MusicError("the file is damaged")
 
-    there = library.find(tags)
+    there, merged = _look_up(source, tags, library, result, rules)
+    if merged:
+        return _present(root, source, there, merged, library, result, rules)
     if tracked and library.exists(tracked) and tracked != there:
         if _is_same_song(os.path.join(root, tracked), tags, song_file):
             there = tracked
         else:
-            result.moved.append(tracked)
+            result.moved[tracked] = ""
     high = is_high_resolution(tags, song)
-    if there and (there in library.new or not options.replace):  # the same song twice in what was dropped
-        result.present.append(source.name)
-        return _entry_of(source, there)
+    if there and (there in library.new or not options.replace or (rules.temporary and not is_temporary(there))):
+        return _present(root, source, there, False, library, result, rules)
+    if there and is_temporary(there) and not rules.temporary:
+        there = _keep_one(root, there, library)
 
     converted = options.smaller and high
     if converted:
@@ -781,7 +894,7 @@ def _add_one(root, source, covers, library, options, result, work, progress, can
     if there and there.lower().endswith(extension):
         path = there
     else:
-        folders, stem = _destination(source, tags)
+        folders, stem = _destination(source.name, source.relative.split("/")[:-1], tags, TEMPORARY if rules.temporary else "Music")
         path = _fit(folders, stem, extension)
         # another song with this name: one has to give way, never overwrite it
         number = 2
@@ -811,12 +924,37 @@ def _add_one(root, source, covers, library, options, result, work, progress, can
     (result.replaced if there else result.added).append(path)
     library.add(tags, path)
     result.converted += converted
+    result.tags[path] = (tags.title, tags.artist, tags.album, tags.seconds)
+    if tracked in result.moved:
+        result.moved[tracked] = path
 
     if cover:
         _write_cover(root, path, cover, library, result, bool(there))
     else:
         result.without_cover += 1
     return _entry_of(source, path, options.cover_size if cover else -1, options.smaller if high else None)
+
+
+def _look_up(source, tags, library, result, rules):
+    """(the song on the iPod, whether it is another one that this one was merged into)"""
+    song = identity(tags.title or os.path.splitext(source.name)[0], tags.artist, tags.album, tags.seconds)
+    if rules.choices.is_left_out(song):
+        if not rules.by_hand:
+            raise LeftOut
+        if song not in result.brought_back:
+            result.brought_back.append(song)
+    stays = rules.choices.stays_for(song)
+    there = library.find_id(stays) if stays else None
+    return (there, True) if there else (library.find(tags), False)
+
+
+def _present(root, source, there, merged, library, result, rules):
+    if is_temporary(there) and not rules.temporary:
+        there = _keep_one(root, there, library)
+        result.promoted.append(source.name)
+    else:
+        result.present.append(source.name)
+    return _entry_of(source, there, *((-1, MERGED) if merged else ()))
 
 
 def _entry_of(source, path, cover=None, smaller=None):
@@ -847,8 +985,8 @@ def _is_same_song(there, tags, song_file):
     except (MusicError, OSError):
         return False
     if other.title or tags.title:
-        return (_same(other.title), _same(other.artist), _same(other.album)) == \
-            (_same(tags.title), _same(tags.artist), _same(tags.album)) and abs(other.seconds - tags.seconds) < 2
+        return (same(other.title), same(other.artist), same(other.album)) == \
+            (same(tags.title), same(tags.artist), same(tags.album)) and abs(other.seconds - tags.seconds) < 2
     return filecmp.cmp(there, song_file, shallow=False)
 
 
@@ -866,6 +1004,8 @@ def undo(root, result):
             _delete(os.path.join(root, path))
         for path in result.added:
             _delete_empty(root, os.path.dirname(path))
+        playlists.changed(root, dict.fromkeys(result.added))
+        playlists.update_temporary(root)
         sync(root)
 
 

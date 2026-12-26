@@ -62,6 +62,11 @@ flowboxchild.plain { padding: 0; }
 .theme-picture { background-color: #101012; }
 .badge.solid { color: var(--accent-fg-color); background-color: var(--accent-bg-color); }
 
+/* songs */
+.songs > listview > row > cell { padding-top: 4px; padding-bottom: 4px; }
+.similar-card { padding: 14px; }
+.player, .busy-bar { padding: 8px 12px; }
+
 /* the little iPod */
 .ipod {
   min-width: 104px;

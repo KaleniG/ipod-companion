@@ -143,16 +143,16 @@ def save_copy(root, copy):
             write_file(os.path.join(root, name), content)
 
 
-def synced_by_others(root, ipod, path):
-    """Whether another computer (or user) syncs this song."""
+def synced_by_others(root, ipod):
+    """A function that tells whether another computer (or user) syncs a song."""
     folder = os.path.join(root, COMPUTERS)
     try:
         names = [n for n in os.listdir(folder) if n.endswith(".songs")]
         own = os.path.basename(_file(ipod, ".songs"))
     except OSError:
-        return False
-    mark = _mark(ipod, path).encode()
-    return any(mark in _read(os.path.join(folder, n)).split(b"\n") for n in names if n != own)
+        return lambda path: False
+    marks = {mark for n in names if n != own for mark in _read(os.path.join(folder, n)).split(b"\n")}
+    return lambda path: bool(marks) and _mark(ipod, path).encode() in marks
 
 
 def load(root, serial, base, older_options=None):

@@ -1,12 +1,11 @@
 import os
-import threading
 import time
 
-from gi.repository import Adw, Gio, GLib, Gtk, Pango
+from gi.repository import Adw, Gio, GLib, Gtk
 
-from . import computer, music
+from . import computer, library, music
 from .themes_page import DATA, explain
-from .widgets import BusyCard, drop_card, plural
+from .widgets import BusyCard, drop_card, listing, plural
 
 OLD_SETTINGS = os.path.join(DATA, "music.json")  # of version 0.3
 COVERS = ((320, "320 pixels"), (500, "500 pixels"), (0, "Keep their size"))
@@ -24,11 +23,7 @@ class UploadPage(Adw.Bin):
         self.found = None
         self.setup = computer.Setup()
         self._missing = set()           # sync folders that weren't there the last time
-        self._cancelled = threading.Event()
-        self._gone = threading.Event()  # the iPod was pulled out since the work started
         self._filling = False           # the rows, not the user, are changing
-        self._save_lock = threading.Lock()
-        self._save_count = 0
         self._folder_rows = []
 
         box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=24,
@@ -37,10 +32,11 @@ class UploadPage(Adw.Bin):
                                           child=Adw.Clamp(maximum_size=720, child=box)))
         self.top = Gtk.Stack(transition_type=Gtk.StackTransitionType.CROSSFADE, vhomogeneous=True)
         self.top.add_named(drop_card("Drop Music Here", "Songs, albums, whole folders or zip files", (
-            ("Choose Folders…", None, self._choose_folders, []),
-            ("Choose Files…", None, self._choose_files, ["flat"]))), "drop")
-        self.busy_card = BusyCard(self._cancelled.set)
+            ("Choose Folders…", None, self.choose_folders, []),
+            ("Choose Files…", None, self.choose_files, ["flat"]))), "drop")
+        self.busy_card = BusyCard(window.cancelled.set)
         self.top.add_named(self.busy_card, "busy")
+        self.card = _Card(self)
         box.append(self.top)
 
         self.settings = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=24)
@@ -63,6 +59,10 @@ class UploadPage(Adw.Bin):
         self.auto_row = Adw.SwitchRow(title="Sync When Connected", subtitle="As soon as the app has read your iPod")
         self.auto_row.connect("notify::active", lambda row, _: self._set_auto(row.get_active()))
         self.syncing.add(self.auto_row)
+        self.left_out_row = Adw.ActionRow(subtitle="A sync doesn’t bring them back", activatable=True)
+        self.left_out_row.add_suffix(Gtk.Image(icon_name="go-next-symbolic"))
+        self.left_out_row.connect("activated", lambda *_: self._show_left_out())
+        self.syncing.add(self.left_out_row)
         sync.append(self.syncing)
 
         how = Adw.PreferencesGroup(title="On This Computer",
@@ -101,18 +101,16 @@ class UploadPage(Adw.Bin):
     def set_ipod(self, report):
         before, self.found = self.found, report.found if report else None
         if not report:
-            self._cancelled.set()  # nothing to copy to
-            self._gone.set()
             return
         setup, updates_itself = report.extra["upload"]
-        self._allow()
+        self.allow()
         self._show_update_row(updates_itself)
         if before and (before.root, before.usb.path) == (self.found.root, self.found.usb.path):
             return  # read again; what is shown here is newer
         self.setup = setup
         self._missing = set()
         self._show_setup()
-        if not self._writable():
+        if not self.window.writable:
             return
         if setup.restored:
             self.window.toast("Your iPod still had this computer’s choices")
@@ -121,12 +119,9 @@ class UploadPage(Adw.Bin):
         if setup.auto and setup.folders:
             self.window.when_ready(lambda: self.sync(auto=True))
 
-    def _writable(self):
-        return bool(self.found and not self.found.readonly and not self.window.interrupted)
-
-    def _allow(self):
-        self.top.set_sensitive(self._writable())
-        self.settings.set_sensitive(self._writable() and not self.window.busy)
+    def allow(self):
+        self.top.set_sensitive(self.window.writable)
+        self.settings.set_sensitive(self.window.writable and not self.window.busy)
 
     def _show_setup(self):
         self._filling = True
@@ -158,6 +153,9 @@ class UploadPage(Adw.Bin):
         self.folders.set_description("All the music in them goes to your iPod" if self.setup.folders else
                                      "Add a folder, and all the music in it goes to your iPod")
         self.syncing.set_visible(bool(self.setup.folders))
+        left_out = len(self.window.choices.left_out)
+        self.left_out_row.set_visible(left_out > 0)
+        self.left_out_row.set_title(plural(left_out, "Deleted Song", "Deleted Songs"))
         songs = len({entry[2].lower() for entry in self.setup.songs.values()})
         self.sync_row.set_title(plural(songs, "Synced Song", "Synced Songs") if self.setup.synced else "Not Synced Yet")
         when = GLib.DateTime.new_from_unix_local(int(self.setup.synced))
@@ -179,22 +177,9 @@ class UploadPage(Adw.Bin):
             self.setup.save(DATA)
         except OSError as e:
             self.window.toast(f"Your choice wasn’t saved: {explain(e)}")
-        if not self._writable():
-            return
-        self._save_count += 1
-        count, root, copy = self._save_count, self.found.root, self.setup.copy_for_ipod()
-
-        def work():
-            with self._save_lock:
-                if count != self._save_count:
-                    return  # a newer one is waiting
-                try:
-                    if music.connected(root):
-                        computer.save_copy(root, copy)
-                except OSError as e:
-                    if music.connected(root):
-                        GLib.idle_add(self.window.toast, f"Your choices weren’t saved on your iPod: {explain(e)}")
-        self.window.start_reading(work, writes=True)
+        if self.window.writable:
+            root, copy = self.found.root, self.setup.copy_for_ipod()
+            self.window.write("setup", lambda: computer.save_copy(root, copy), "Your choices weren’t saved on your iPod")
 
     def _set(self, name, value):
         if not self._filling:
@@ -210,7 +195,7 @@ class UploadPage(Adw.Bin):
         if self._filling or not self.found:
             return
         wanted, root, running = row.get_active(), self.found.root, self.found.usb.rockbox_mode
-        self._work(None, lambda: music.set_updates_itself(root, wanted, running), lambda _: self._show_update_row(wanted))
+        self._work(None, lambda _: music.set_updates_itself(root, wanted, running), lambda _: self._show_update_row(wanted))
 
     def _add_folders(self, paths):
         root = os.path.realpath(self.found.root)
@@ -230,68 +215,43 @@ class UploadPage(Adw.Bin):
         setup = self.setup
         setup.forget_folder(folder)
         self._show_folders()
+        self.window.show_songs()
         self._save()
 
         def undo():
             if self.setup is setup and self.found and not self.window.busy:
                 setup.folders, setup.songs = before
                 self._show_folders()
+                self.window.show_songs()
                 self._save()
         self.window.toast(f"{os.path.basename(folder)} isn’t synced any more. Its songs stay on your iPod", "Undo", undo)
 
     # ---- changing the iPod
 
-    def _work(self, title, task, done):
-        """Run task() in a thread, then done(result). Problems are shown."""
-        self._cancelled.clear()
-        self._gone.clear()
-        if title:
-            self.busy_card.start(title)
-            self.top.set_visible_child_name("busy")
-        self.settings.set_sensitive(False)
-        self.window.set_busy(True)
+    def _work(self, title, task, done, first=None):
+        self.window.work(title, task, done, card=self.card, first=first)
 
-        def work():
-            try:
-                result, error = task(), None
-            except Exception as e:
-                result, error = None, explain(e)
-            GLib.idle_add(finish, result, error)
-
-        def finish(result, error):
-            self.top.set_visible_child_name("drop")
-            self.window.set_busy(False)
-            self._allow()
-            if error:
-                self.window.toast(error)
-            else:
-                done(result)
-            if self.found:
-                self.window.refresh_quietly()
-
-        threading.Thread(target=work, daemon=True).start()
-
-    def _progress(self, first=lambda: None):
-        shown = [-1.0, ""]
-
-        def progress(share, name):
-            if shown[0] < 0:
-                GLib.idle_add(first)
-            if share - shown[0] >= 0.002 or name != shown[1]:
-                shown[:] = share, name
-                GLib.idle_add(self.busy_card.update, share, os.path.splitext(name)[0])
-        return progress
-
-    def add(self, paths):
-        if self.window.busy:
-            self.window.toast("Wait until your iPod is done")
+    def add(self, paths, temporary=False):
+        """temporary: only to try them, so they are kept apart from the other songs"""
+        window = self.window
+        if not window.can_write():
             return
         root, running, options = self.found.root, self.found.usb.rockbox_mode, music.Options(**vars(self.setup.options))
-        setup = self.setup
+        setup, songs, choices = self.setup, list(window.songs), window.choices.copy()
+
+        def task(progress):
+            result = music.add(root, paths, options, progress, window.cancelled.is_set, running, window.gone.is_set, songs,
+                               choices, temporary)
+            if not result.lost:
+                library.remember(root, setup.ipod, result.tags)
+            return result
 
         def done(result):
+            if result.brought_back:
+                window.choices.bring_back(result.brought_back)
+                window.save_choices()
             # songs from a sync folder belong to it, however they got there
-            synced = {path: entry for path, entry in result.entries.items() if setup.holds(path)}
+            synced = {path: entry for path, entry in result.entries.items() if setup.holds(path)} if not temporary else {}
             if synced:
                 setup.songs.update(synced)
                 self._show_folders()
@@ -299,24 +259,26 @@ class UploadPage(Adw.Bin):
             self._report(result, setup)
 
         name = os.path.basename(paths[0].rstrip("/"))
-        self._work(f"Adding {name}…" if len(paths) == 1 else "Adding Music…",
-                   lambda: music.add(root, paths, options, self._progress(), self._cancelled.is_set, running,
-                                     self._gone.is_set), done)
+        window.work(f"Adding {name}…" if len(paths) == 1 else "Adding Music…", task, done, None if temporary else self.card)
 
     def sync(self, auto=False):
-        if self.window.busy or not self.found or not self.setup.folders or (auto and not self.setup.auto):
+        window = self.window
+        if window.busy or not self.found or not self.setup.folders or (auto and not self.setup.auto):
             return
         root, running, options = self.found.root, self.found.usb.rockbox_mode, music.Options(**vars(self.setup.options))
         setup, folders, entries = self.setup, list(self.setup.folders), dict(self.setup.songs)
+        songs, choices = list(window.songs), window.choices.copy()
 
-        def task():
-            return music.sync_folders(root, folders, entries, options, self._progress(first), self._cancelled.is_set,
-                                      running, lambda path: computer.synced_by_others(root, setup.ipod, path),
-                                      self._gone.is_set)
+        def task(progress):
+            result = music.sync_folders(root, folders, entries, options, progress, window.cancelled.is_set, running,
+                                        computer.synced_by_others(root, setup.ipod), window.gone.is_set, songs, choices)
+            if not result.lost:
+                library.remember(root, setup.ipod, result.tags)
+            return result
 
         def first():  # something is copied
-            if auto and self.window.pages.get_visible_child_name() == "overview":
-                self.window.pages.set_visible_child(self)
+            if auto and window.pages.get_visible_child_name() == "overview":
+                window.pages.set_visible_child(self)
 
         def done(result):
             setup.songs = result.entries
@@ -331,7 +293,51 @@ class UploadPage(Adw.Bin):
             self._report_sync(result)
             if result.gone and self.found:
                 self._ask_about_gone(result.gone)
-        self._work("Syncing…", task, done)
+        self._work("Syncing…", task, done, first)
+
+    # ---- songs that are deleted or merged elsewhere in the app
+
+    def forget_songs(self, paths):
+        """Songs were deleted from the iPod. paths: in lowercase"""
+        self.setup.songs = {path: entry for path, entry in self.setup.songs.items() if entry[2].lower() not in paths}
+        self._show_folders()
+        self._save()
+
+    def song_merged(self, gone, stays, there):
+        """One song gave way to another, which is now at the last path."""
+        for entry in self.setup.songs.values():
+            if entry[2].lower() == gone.lower():
+                entry[2:] = [there, -1, music.MERGED]
+            elif entry[2].lower() == stays.lower():
+                entry[2] = there
+        self._show_folders()
+        self._save()
+
+    def _show_left_out(self):
+        window, left_out = self.window, sorted(self.window.choices.left_out, key=lambda s: (s[1].casefold(), s[0].casefold()))
+        dialog = Adw.PreferencesDialog(title="Deleted Songs", search_enabled=False)
+        page = Adw.PreferencesPage()
+        dialog.add(page)
+        group = Adw.PreferencesGroup(description="You deleted these from your iPod, so a sync leaves them out")
+        page.add(group)
+
+        def bring_back(songs):
+            if window.can_write():
+                window.choices.bring_back(songs)
+                window.save_choices()
+                self._show_folders()
+                return True
+            return False
+        every = Gtk.Button(label="Allow All", css_classes=["flat"], valign=Gtk.Align.CENTER)
+        every.connect("clicked", lambda *_: bring_back(left_out) and dialog.close())
+        group.set_header_suffix(every)
+        for song in left_out:
+            row = Adw.ActionRow(title=song[0], subtitle=" · ".join(x for x in song[1:3] if x), use_markup=False)
+            button = Gtk.Button(label="Allow Again", valign=Gtk.Align.CENTER, css_classes=["flat"])
+            button.connect("clicked", lambda *_, s=song, r=row: bring_back([s]) and group.remove(r))
+            row.add_suffix(button)
+            group.add(row)
+        dialog.present(window)
 
     def _ask_about_gone(self, gone):
         setup = self.setup
@@ -366,7 +372,7 @@ class UploadPage(Adw.Bin):
             def done(_):
                 forget()
                 self.window.toast(f"Removed {plural(len(songs), 'song', 'songs')}")
-            self.window.when_ready(lambda: self._work("Removing Songs…", lambda: music.remove(root, songs, running), done))
+            self.window.when_ready(lambda: self._work("Removing Songs…", lambda progress: music.remove(root, songs, running, progress), done))
         dialog.connect("response", chosen)
         dialog.present(self.window)
 
@@ -414,20 +420,20 @@ class UploadPage(Adw.Bin):
             self._show_folders()
             self._save()
             self.window.toast(f"Removed {plural(len(result.added), 'song', 'songs')}")
-        self._work("Removing Them Again…", lambda: music.undo(root, result), done)
+        self._work("Removing Them Again…", lambda _: music.undo(root, result), done)
 
     # ---- choosing
 
-    def _choose_folders(self):
-        self._choose(Gtk.FileDialog(title="Add Folders"), "select_multiple_folders", self.add)
+    def choose_folders(self, temporary=False):
+        self._choose(Gtk.FileDialog(title="Add Folders"), "select_multiple_folders", lambda paths: self.add(paths, temporary))
 
-    def _choose_files(self):
+    def choose_files(self, temporary=False):
         kinds = Gtk.FileFilter(name="Music")
         for extension in sorted(music.PLAYABLE | {"zip"}):
             kinds.add_suffix(extension)
         filters = Gio.ListStore.new(Gtk.FileFilter)
         filters.append(kinds)
-        self._choose(Gtk.FileDialog(title="Add Songs", filters=filters), "open_multiple", self.add)
+        self._choose(Gtk.FileDialog(title="Add Songs", filters=filters), "open_multiple", lambda paths: self.add(paths, temporary))
 
     def _choose(self, dialog, method, use):
         folder = GLib.get_user_special_dir(GLib.UserDirectory.DIRECTORY_MUSIC)
@@ -450,13 +456,6 @@ def short(path):
     return "~" + path[len(home):] if path.startswith(home + "/") else path
 
 
-def listing(text):
-    """A long text in a dialog"""
-    label = Gtk.Label(label=text, xalign=0, wrap=True, wrap_mode=Pango.WrapMode.WORD_CHAR, selectable=True, focusable=False)
-    return Gtk.ScrolledWindow(child=label, propagate_natural_height=True, max_content_height=320,
-                              hscrollbar_policy=Gtk.PolicyType.NEVER)
-
-
 def summary(result):
     """What was done, in one line. Empty if there is nothing to say."""
     parts = []
@@ -468,6 +467,8 @@ def summary(result):
         count = len(result.present)
         parts.append(f"{count} {'was' if count == 1 else 'were'} already there" if parts else
                      f"{plural(count, 'song was', 'songs were')} already on your iPod")
+    if result.promoted:
+        parts.append(f"{plural(len(result.promoted), 'temporary song is', 'temporary songs are')} permanent now")
     if result.outdated:
         parts.append(f"{plural(len(result.outdated), 'changed song', 'changed songs')} not replaced")
     if result.missing:
@@ -475,3 +476,18 @@ def summary(result):
     if result.cancelled:
         parts = ["Stopped", *parts] if parts else ["Nothing was added"]
     return ", ".join(p if i == 0 else p[0].lower() + p[1:] for i, p in enumerate(parts))
+
+
+class _Card:
+    """Shows work on this page instead of the place to drop files."""
+
+    def __init__(self, page):
+        self.page = page
+        self.update = page.busy_card.update
+
+    def start(self, title):
+        self.page.busy_card.start(title)
+        self.page.top.set_visible_child_name("busy")
+
+    def stop(self):
+        self.page.top.set_visible_child_name("drop")

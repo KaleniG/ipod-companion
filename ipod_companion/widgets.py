@@ -13,6 +13,45 @@ def plural(n, one, many):
     return f"{number(n)} {one if n == 1 else many}"
 
 
+class BusyBar(Gtk.Revealer):
+    """Work on the iPod, at the bottom of any page."""
+
+    def __init__(self, cancel):
+        super().__init__(transition_type=Gtk.RevealerTransitionType.SLIDE_UP)
+        box = Gtk.Box(spacing=12, css_classes=["busy-bar"])
+        self.set_child(box)
+        middle = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4, hexpand=True, valign=Gtk.Align.CENTER)
+        text = Gtk.Box(spacing=8)
+        self._title = Gtk.Label(css_classes=["caption-heading"], xalign=0)
+        text.append(self._title)
+        self._note = Gtk.Label(css_classes=["caption", "dim-label"], ellipsize=Pango.EllipsizeMode.MIDDLE, hexpand=True, xalign=1)
+        text.append(self._note)
+        middle.append(text)
+        self._bar = Gtk.ProgressBar()
+        middle.append(self._bar)
+        box.append(middle)
+        self._cancel = Gtk.Button(label="Cancel", valign=Gtk.Align.CENTER)
+
+        def clicked(button):
+            button.set_sensitive(False)
+            cancel()
+        self._cancel.connect("clicked", clicked)
+        box.append(self._cancel)
+
+    def start(self, title):
+        self._title.set_label(title)
+        self._cancel.set_sensitive(True)
+        self.update(0, "")
+        self.set_reveal_child(True)
+
+    def update(self, share, note=""):
+        self._bar.set_fraction(min(1, share))
+        self._note.set_label(note)
+
+    def stop(self):
+        self.set_reveal_child(False)
+
+
 def drop_card(title, subtitle, buttons):
     """Where things can be dropped. buttons: (label, tooltip or None, callback, css classes)"""
     card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6, css_classes=["drop-card"], valign=Gtk.Align.CENTER)
@@ -27,6 +66,13 @@ def drop_card(title, subtitle, buttons):
         row.append(button)
     card.append(row)
     return card
+
+
+def listing(text):
+    """A long text in a dialog"""
+    label = Gtk.Label(label=text, xalign=0, wrap=True, wrap_mode=Pango.WrapMode.WORD_CHAR, selectable=True, focusable=False)
+    return Gtk.ScrolledWindow(child=label, propagate_natural_height=True, max_content_height=320,
+                              hscrollbar_policy=Gtk.PolicyType.NEVER)
 
 
 class BusyCard(Gtk.Box):

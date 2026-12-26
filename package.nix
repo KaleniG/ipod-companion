@@ -5,6 +5,7 @@
   gobject-introspection,
   gtk4,
   ffmpeg-headless,
+  gst_all_1,
   libadwaita,
 }:
 
@@ -13,7 +14,7 @@ let
 in
 python3Packages.buildPythonApplication {
   pname = "ipod-companion";
-  version = "0.4.0";
+  version = "0.5.0";
   pyproject = true;
 
   # only what the app is made of, so editing the README doesn't rebuild it
@@ -26,7 +27,7 @@ python3Packages.buildPythonApplication {
   dependencies = with python3Packages; [ pygobject3 mutagen pillow cryptography ];
 
   nativeBuildInputs = [ wrapGAppsHook4 gobject-introspection ];
-  buildInputs = [ gtk4 libadwaita ];
+  buildInputs = [ gtk4 libadwaita ] ++ (with gst_all_1; [ gstreamer gst-plugins-base gst-plugins-good gst-libav ]);
 
   # the parts that read and change the iPod, on made-up ones
   nativeCheckInputs = [ python3Packages.unittestCheckHook ffmpeg-headless ];

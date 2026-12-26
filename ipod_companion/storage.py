@@ -29,6 +29,7 @@ class Usage:
     sizes: dict = field(default_factory=lambda: dict.fromkeys(ORDER, 0))
     files: dict = field(default_factory=lambda: dict.fromkeys(ORDER, 0))
     formats: list = field(default_factory=list)  # (name, songs, bytes), largest first
+    songs: list = field(default_factory=list)    # (path from the top, bytes, when it was copied)
 
 
 def kind_of(folders, extension, beside_music):
@@ -75,13 +76,15 @@ def measure(root, cancelled=lambda: False):
         beside_music = any(extension in AUDIO for _, extension in files)
         for entry, extension in files:
             try:
-                size = entry.stat(follow_symlinks=False).st_blocks * 512
+                stat = entry.stat(follow_symlinks=False)
+                size = stat.st_blocks * 512
             except OSError:
                 continue
             kind = kind_of(folders, extension, beside_music)
             usage.sizes[kind] += size
             usage.files[kind] += 1
             if kind == MUSIC and extension in AUDIO:
+                usage.songs.append((os.path.relpath(entry.path, root).replace(os.sep, "/"), stat.st_size, stat.st_mtime))
                 name = FORMATS.get(extension, extension.upper())
                 songs, total = formats.get(name, (0, 0))
                 formats[name] = (songs + 1, total + size)

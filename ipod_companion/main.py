@@ -18,7 +18,9 @@ SHORTCUTS = [
     ("Eject", "<Control>e"),
     ("Overview", "<Alt>1"),
     ("Upload", "<Alt>2"),
-    ("Themes", "<Alt>3"),
+    ("Music", "<Alt>3"),
+    ("Playlists", "<Alt>4"),
+    ("Themes", "<Alt>5"),
     ("Keyboard Shortcuts", "<Control>question"),
     ("Close Window", "<Control>w"),
     ("Quit", "<Control>q"),
@@ -56,7 +58,9 @@ class Application(Adw.Application):
         self.set_accels_for_action("win.eject", ["<Control>e"])
         self.set_accels_for_action("win.page::overview", ["<Alt>1"])
         self.set_accels_for_action("win.page::upload", ["<Alt>2"])
-        self.set_accels_for_action("win.page::themes", ["<Alt>3"])
+        self.set_accels_for_action("win.page::music", ["<Alt>3"])
+        self.set_accels_for_action("win.page::playlists", ["<Alt>4"])
+        self.set_accels_for_action("win.page::themes", ["<Alt>5"])
         self.set_accels_for_action("window.close", ["<Control>w"])
 
     def do_command_line(self, command_line):

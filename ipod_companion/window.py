@@ -4,13 +4,16 @@ import traceback
 
 from gi.repository import Adw, Gdk, Gio, GLib, Gtk
 
-from . import APP_ID, device, disk, music
+from . import APP_ID, choices, computer, device, disk, library, music, playlists
 from .models import feature_names
+from .player import Player, PlayerBar
+from .playlists_page import PlaylistsPage
 from .report import gather
+from .songs_page import SongsPage
 from .storage import ART, MEDIA, MUSIC, ORDER, OTHER, SYSTEM, THEMES, TITLES
-from .themes_page import DATA, ThemesPage
+from .themes_page import DATA, ThemesPage, explain
 from .upload_page import UploadPage
-from .widgets import IpodPicture, Ranking, StorageBar, Tile, chips, number, percent, plural
+from .widgets import BusyBar, IpodPicture, Ranking, StorageBar, Tile, chips, number, percent, plural
 
 POLL = 2             # seconds; only while waiting for something GIO doesn't announce
 PATIENCE = 40        # how long an iPod may take to show its disk (Rockbox needs about 15 seconds)
@@ -23,7 +26,7 @@ FILE_SYSTEMS = {"vfat": "FAT32", "msdos": "FAT", "exfat": "exFAT", "hfsplus": "H
 
 class Window(Adw.ApplicationWindow):
     def __init__(self, app, monitor, demo=None):
-        super().__init__(application=app, title="iPod Companion", default_width=760, default_height=820,
+        super().__init__(application=app, title="iPod Companion", default_width=900, default_height=820,
                          width_request=360, height_request=300)
         self.monitor = monitor
         self.demo = demo            # stands in for a connected iPod, for development
@@ -43,6 +46,14 @@ class Window(Adw.ApplicationWindow):
         self._repaired = False      # just now
         self._wanted = []           # to do once the iPod is ready: (page or None, function)
         self._readers = []          # threads
+        self._write_lock = threading.Lock()
+        self._writes = {}           # name -> number of the newest one
+        self.cancelled = threading.Event()  # the work that is being done
+        self.gone = threading.Event()       # the iPod was pulled out since it started
+        # what is on the iPod, for all pages
+        self.songs, self.playlists, self.choices = [], [], choices.Choices()
+        self._elsewhere = lambda path: False
+        self.player = Player()
         self.new_theme = None       # chosen, but Rockbox has to restart to show it
 
         self.toasts = Adw.ToastOverlay()
@@ -83,26 +94,37 @@ class Window(Adw.ApplicationWindow):
         self.overview = Gtk.ScrolledWindow(hscrollbar_policy=Gtk.PolicyType.NEVER)
         self.pages.add_titled_with_icon(self.overview, "overview", "Overview", APP_ID + "-symbolic")
         self.upload = UploadPage(self)
-        self.upload_tab = self.pages.add_titled_with_icon(self.upload, "upload", "Upload", "folder-music-symbolic")
+        self.upload_tab = self.pages.add_titled_with_icon(self.upload, "upload", "Upload", "document-send-symbolic")
+        self.songs_page = SongsPage(self)
+        self.songs_tab = self.pages.add_titled_with_icon(self.songs_page, "music", "Music", "audio-x-generic-symbolic")
+        self.playlists_page = PlaylistsPage(self)
+        self.playlists_tab = self.pages.add_titled_with_icon(self.playlists_page, "playlists", "Playlists",
+                                                             "view-list-symbolic")
         self.themes = ThemesPage(self)
         self.themes_tab = self.pages.add_titled_with_icon(self.themes, "themes", "Themes",
                                                           "applications-graphics-symbolic")
         self.pages.connect("notify::visible-child", self._on_page)
         self.stack.add_named(self.pages, "overview")
 
+        self.busy_bar = BusyBar(self.cancelled.set)
+        view.add_bottom_bar(self.busy_bar)
+        self.player_bar = PlayerBar(self.player)
+        view.add_bottom_bar(self.player_bar)
+        self.player.connect("failed", lambda _player, text: self.toast(text))
+
         # on a narrow window the tabs are at the bottom
         self.bottom_switcher = Adw.ViewSwitcherBar(stack=self.pages)
         view.add_bottom_bar(self.bottom_switcher)
-        narrow = Adw.Breakpoint.new(Adw.BreakpointCondition.parse("max-width: 560sp"))
+        narrow = Adw.Breakpoint.new(Adw.BreakpointCondition.parse("max-width: 700sp"))
         narrow.connect("apply", lambda *_: self._sync_tabs(True))
         narrow.connect("unapply", lambda *_: self._sync_tabs(False))
         self._narrow = False
         self.add_breakpoint(narrow)
 
         # music and themes can be dropped anywhere
+        self.drop_text = Adw.StatusPage(icon_name="folder-download-symbolic", css_classes=["drop-hint"])
         self.drop_hint = Gtk.Revealer(transition_type=Gtk.RevealerTransitionType.CROSSFADE, can_target=False,
-                                      child=Adw.StatusPage(icon_name="folder-download-symbolic",
-                                                           title="Drop to Add to Your iPod", css_classes=["drop-hint"]))
+                                      child=self.drop_text)
         overlay = Gtk.Overlay(child=self.stack)
         overlay.add_overlay(self.drop_hint)
         view.set_content(overlay)
@@ -143,6 +165,7 @@ class Window(Adw.ApplicationWindow):
         self._stop_waiting()
         self._stop_settling()
         self._job += 1
+        self.player.stop()
         return False
 
     def _sync_style(self, style, *_):
@@ -155,7 +178,10 @@ class Window(Adw.ApplicationWindow):
     # ---- the tabs
 
     def _sync_tabs(self, narrow=None):
-        self._narrow = self._narrow if narrow is None else narrow
+        if narrow is not None:
+            self._narrow = narrow
+            self.songs_page.set_narrow(narrow)
+            self.player_bar.set_narrow(narrow)
         tabs = self.stack.get_visible_child_name() == "overview" and self.themes_tab.get_visible()
         self.header.set_title_widget(self.switcher if tabs and not self._narrow else self.title)
         self.bottom_switcher.set_reveal(tabs and self._narrow)
@@ -170,9 +196,24 @@ class Window(Adw.ApplicationWindow):
 
     def _takes_files(self):
         return bool(self.stack.get_visible_child_name() == "overview" and self.themes_tab.get_visible()
-                    and self.report and not self.report.found.readonly and not self.interrupted)
+                    and self.report and self.writable)
+
+    @property
+    def writable(self):
+        return bool(self.found and not self.found.readonly and not self.interrupted)
+
+    def can_write(self):
+        """Whether something can be changed on the iPod now. Tells the user if not."""
+        if self.writable and not self.busy:
+            return True
+        self.toast("Your iPod isn’t connected" if not self.found else "Wait until your iPod is done" if self.busy else
+                   "Your iPod needs a repair first")
+        return False
 
     def _on_drag(self, *_):
+        trying = self.pages.get_visible_child() is self.songs_page
+        self.drop_text.set_title("Drop to Try These Songs" if trying else "Drop to Add to Your iPod")
+        self.drop_text.set_description("They stay apart from your other music until you keep them" if trying else None)
         self.drop_hint.set_reveal_child(True)
         return Gdk.DragAction.COPY
 
@@ -199,7 +240,7 @@ class Window(Adw.ApplicationWindow):
         def sorted_out(kinds):
             # what is neither goes to the page being looked at, which explains it
             neither = "theme" if here is self.themes else "music"
-            for page, kind in ((self.upload, "music"), (self.themes, "theme")):
+            for page, kind in ((self.songs_page if here is self.songs_page else self.upload, "music"), (self.themes, "theme")):
                 found = [p for p, k in zip(paths, kinds) if (k or neither) == kind]
                 if found:
                     self.when_ready(lambda page=page, found=found: page.add(found), page)
@@ -226,8 +267,83 @@ class Window(Adw.ApplicationWindow):
         self.busy = busy
         for name in ("refresh", "eject"):
             self.lookup_action(name).set_enabled(not busy and bool(self.report))
+        self._allow()
         if not busy and self._wanted:
             GLib.idle_add(self._do_wanted)
+
+    def _allow(self):
+        for page in (self.upload, self.songs_page, self.playlists_page):
+            page.allow()
+
+    # ---- changing the iPod
+
+    def work(self, title, task, done, card=None, first=None):
+        """Run task(progress) in a thread, then done(result). Problems are shown.
+
+        title: None if there is nothing to wait for. card: shows how far it is, by default a bar below the page.
+        first: called as soon as there is progress. The task should look at self.cancelled and self.gone.
+        """
+        card = card or self.busy_bar
+        self.cancelled.clear()
+        self.gone.clear()
+        if title:
+            card.start(title)
+        self.set_busy(True)
+        shown = [-1.0, ""]
+
+        def progress(share, name=""):
+            if shown[0] < 0 and first:
+                GLib.idle_add(first)
+            if share - shown[0] >= 0.002 or name != shown[1]:
+                shown[:] = share, name
+                GLib.idle_add(card.update, share, os.path.splitext(name)[0])
+
+        def work():
+            try:
+                result, error = task(progress), None
+            except Exception as e:
+                result, error = None, explain(e)
+            GLib.idle_add(finish, result, error)
+
+        def finish(result, error):
+            card.stop()
+            self.set_busy(False)
+            if error:
+                self.toast(error)
+            else:
+                done(result)
+            if self.found:
+                self.refresh_quietly()
+
+        threading.Thread(target=work, daemon=True).start()
+
+    def write(self, name, task, problem):
+        """Write something small in a thread. name: if there are more with this name, only the newest one is written"""
+        root = self.found.root
+        count = self._writes[name] = self._writes.get(name, 0) + 1
+
+        def work():
+            with self._write_lock:
+                if name and count != self._writes[name]:
+                    return
+                try:
+                    if music.connected(root):
+                        task()
+                except OSError as e:
+                    if music.connected(root):
+                        GLib.idle_add(self.toast, f"{problem}: {explain(e)}")
+        self.start_reading(work, writes=True)
+
+    def save_choices(self):
+        if self.writable:
+            root, data = self.found.root, self.choices.dump()
+            self.write("choices", lambda: choices.save(root, data), "Your answers weren’t saved")
+
+    def play(self, songs, start=0):
+        if not self.player.available:
+            self.toast("The parts for playing music aren’t installed")
+        elif self.found:
+            self.player.play(self.found.root, songs, start)
 
     # ---- which iPod, and what state it is in
 
@@ -246,6 +362,10 @@ class Window(Adw.ApplicationWindow):
         self.themes.set_ipod(None)
         self.upload.set_ipod(None)
         self.interrupted = False
+        self.cancelled.set()  # nothing to write to
+        self.gone.set()
+        self.player.stop()
+        self.songs, self.playlists = [], []
         if found and self._repairing:
             self._show_busy("Repairing Your iPod…", "Keep it connected. This can take a few minutes.")
             return
@@ -348,6 +468,12 @@ class Window(Adw.ApplicationWindow):
                 if report and report.rockbox:
                     report.extra["interrupted"] = disk.interrupted(found.root)
                     report.extra["upload"] = self.upload.read(found)
+                    ipod = report.extra["upload"][0].ipod
+                    report.extra["songs"] = library.read(found.root, report.usage.songs, ipod, lambda: job != self._job)
+                    with self._write_lock:  # not while one is being changed
+                        report.extra["playlists"] = playlists.read(found.root, [s.path for s in report.extra["songs"]])
+                    report.extra["choices"] = choices.Choices.load(found.root)
+                    report.extra["elsewhere"] = computer.synced_by_others(found.root, ipod)
             except Exception as e:  # an odd file must not leave the window waiting forever
                 report, error = None, getattr(e, "strerror", None) or str(e) or type(e).__name__
                 if not isinstance(e, OSError):
@@ -408,11 +534,19 @@ class Window(Adw.ApplicationWindow):
         self._set_actions(True)
         self.set_busy(self.busy)
         self.interrupted = r.extra.get("interrupted", False)
-        for tab in (self.upload_tab, self.themes_tab):
+        for tab in (self.upload_tab, self.songs_tab, self.playlists_tab, self.themes_tab):
             tab.set_visible(bool(r.rockbox))
         if r.rockbox:
+            new = not self.upload.found
+            if new:
+                self.choices = r.extra["choices"]  # after that, what is known here is newer
             self.themes.set_ipod(r)
             self.upload.set_ipod(r)
+            self.songs, self.playlists, self._elsewhere = (r.extra[n] for n in ("songs", "playlists", "elsewhere"))
+            self.show_songs()
+            self.playlists_page.show_playlists()
+            if self.writable:
+                self.when_ready(self.songs_page.ask_similar)
             self._on_page()
         else:
             self.pages.set_visible_child_name("overview")
@@ -430,6 +564,12 @@ class Window(Adw.ApplicationWindow):
         self.stack.set_visible_child_name("overview")
         self._sync_tabs()
         self._do_wanted()
+
+    def show_songs(self):
+        """The songs, or what is known about them, changed."""
+        synced = {entry[2].lower() for entry in self.upload.setup.songs.values()}
+        library.set_kinds(self.songs, synced, self._elsewhere)
+        self.songs_page.show_songs()
 
     def _hero(self, r):
         used = r.usage.total - r.usage.free
@@ -637,6 +777,7 @@ class Window(Adw.ApplicationWindow):
         partition = self.found.partition
         self._repairing = True
         self._job += 1
+        self.player.stop()
         self.themes.stop_reading()
 
         def unmounted(error):
@@ -682,6 +823,7 @@ class Window(Adw.ApplicationWindow):
             return
         # stop reading, or the iPod stays in use
         self._job += 1
+        self.player.stop()
         self.themes.stop_reading()
         self._settle = SETTLE if self.found.usb.rockbox_mode else 0
         self._ejecting = True

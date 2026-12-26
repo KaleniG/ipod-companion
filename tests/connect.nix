@@ -114,6 +114,40 @@ let
         os.unlink(path)  # the iPod still has it
     print("sync ok:", step)
   '';
+  # temporary songs, merging and playlists on a real FAT32 disk
+  tidy = pkgs.writeText "tidy.py" ''
+    import os, sys
+    sys.path.insert(0, "${../.}")
+    from ipod_companion import library, music, playlists, storage
+    from ipod_companion.choices import Choices, save
+
+    root, ipod = "/run/media/alice/IPOD", "0" * 32
+    def songs():
+        return library.read(root, storage.measure(root).songs, ipod)
+    def lists():
+        return {p.name: p.songs for p in playlists.read(root, [s.path for s in songs()])}
+
+    result = music.add(root, ["/tmp/sync"], music.Options(), songs=songs(), temporary=True)
+    assert result.added == ["Temporary/Sync/Me/One.flac", "Temporary/Sync/Me/Two.flac"], result
+    assert lists() == {"Temporary Songs": result.added}, lists()
+    file = playlists.save(root, "Mix", result.added[::-1])
+    file = playlists.save(root, "MIX", result.added[::-1], file)
+    assert sorted(os.listdir(root + "/Playlists")) == ["MIX.m3u8", "Temporary Songs.m3u8"], os.listdir(root + "/Playlists")
+    moved = music.keep(root, result.added[:1], songs())
+    assert moved == {"Temporary/Sync/Me/One.flac": "Music/Sync/Me/One.flac"}, moved
+    assert music.merge(root, "Music/Sync/Me/One.flac", "Temporary/Sync/Me/Two.flac", songs()) == "Music/Sync/Me/Two.flac"
+    assert lists() == {"MIX": ["Music/Sync/Me/Two.flac"]}, lists()
+    choices = Choices()
+    choices.keep_both(["È", "A", "", 1], ["È (Live)", "A", "", 2])
+    save(root, choices.dump())
+    assert Choices.load(root) == choices
+    music.remove(root, ["Music/Sync/Me/Two.flac"])
+    playlists.delete(root, ["Playlists/MIX.m3u8"])
+    assert not os.path.exists(root + "/Music/Sync") and not os.path.exists(root + "/Temporary") and lists() == {}
+    assert not os.path.exists(root + "/.ipod-companion/writing")
+    os.unlink(root + "/.ipod-companion/choices.json")
+    print("tidy ok")
+  '';
   pythonForMusic = pkgs.python3.withPackages (p: [ p.mutagen p.pillow ]);
   makeTheme = pkgs.writeShellScript "make-theme" ''
     # make-theme NAME [MEGABYTES]: /tmp/NAME.zip
@@ -302,6 +336,12 @@ pkgs.testers.runNixOSTest {
         shown()
         machine.screenshot("6e-music-again")
 
+    with subtest("Temporary songs, merging and playlists"):
+        machine.succeed(user("${pythonForMusic}/bin/python3 -B ${tidy}"))
+        action("refresh")
+        shown()
+        machine.screenshot("6e1-similar")  # it asks about "What" and "What?"
+
     with subtest("Syncing a folder when it is connected"):
         def reconnect():
             machine.succeed(user("gapplication action ${appId} quit"))
@@ -404,11 +444,8 @@ pkgs.testers.runNixOSTest {
         unplug()
         machine.sleep(3)
         machine.succeed("${attach} SanDisk 0x0781")
-        machine.sleep(12)
-        if machine.execute(MOUNTED)[0] != 0:  # GNOME can miss it after one was pulled out
-            machine.succeed(user("udisksctl mount -b /dev/sda2"))
-        machine.succeed(MOUNTED)
-        machine.sleep(5)
+        machine.wait_until_succeeds("test -b /dev/sda2", timeout=30)
+        machine.sleep(15)  # GNOME opens it, or misses it after one was pulled out
         machine.fail(OPEN, "test -L /dev/ipod")
         unplug()
 
