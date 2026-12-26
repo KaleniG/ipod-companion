@@ -79,14 +79,14 @@ class SongsPage(Adw.Bin):
         self.buttons = []
         for label, icon, callback, classes in (
             ("Delete", "user-trash-symbolic", lambda: self.delete(chosen(self.selection)), ["destructive-action"]),
-            ("Keep", "object-select-symbolic", lambda: self.keep(chosen(self.selection)), []),
             ("Add to Playlist", "list-add-symbolic", lambda: self.add_to_playlists(chosen(self.selection)), []),
+            ("Keep", "object-select-symbolic", lambda: self.keep(chosen(self.selection)), []),
         ):
-            button = Gtk.Button(child=Adw.ButtonContent(icon_name=icon, label=label), css_classes=classes, visible=False)
+            button = Gtk.Button(child=Adw.ButtonContent(icon_name=icon, label=label), css_classes=classes, opacity=0)
             button.connect("clicked", lambda *_, run=callback: run())
             self.actions.pack_end(button)
             self.buttons.append(button)
-        self.buttons[1].set_tooltip_text("Make the temporary ones permanent")
+        self.buttons[2].set_tooltip_text("Make the temporary ones permanent")
         box.append(self.actions)
 
         group = Gio.SimpleActionGroup()
@@ -216,10 +216,13 @@ class SongsPage(Adw.Bin):
     def allow(self):
         writable = self.window.writable and not self.window.busy
         self.try_button.set_sensitive(writable)
-        for button in self.buttons:
-            button.set_sensitive(writable)
+        self._allow_buttons()
         for name in ("delete-all", "one-playlist", "one-keep", "one-delete"):
             self.group.lookup_action(name).set_enabled(writable)
+
+    def _allow_buttons(self):
+        for button in self.buttons:
+            button.set_sensitive(button.get_opacity() == 1 and self.window.writable and not self.window.busy)
 
     def _matches(self, item, _data):
         kinds = SHOWN[self.kinds.get_selected()][1]
@@ -253,10 +256,11 @@ class SongsPage(Adw.Bin):
         self.every.set_active(bool(songs) and len(songs) == shown)
         self.every.set_inconsistent(0 < len(songs) < shown)
         self._filling = False
-        delete, keep, playlist = self.buttons
-        delete.set_visible(bool(songs))
-        playlist.set_visible(bool(songs))
-        keep.set_visible(any(s.kind == TEMP for s in songs))
+        delete, playlist, keep = self.buttons
+        for button, shown_now in ((delete, bool(songs)), (playlist, bool(songs)), (keep, any(s.kind == TEMP for s in songs))):
+            # not hidden, or the bar would grow with the first click of a double click and move the song away
+            button.set_opacity(1 if shown_now else 0)
+        self._allow_buttons()
         self.count.set_label(f"{number(len(songs))} selected" if songs else
                              total([self.selection.get_item(i).song for i in range(shown)]) if shown else "")
         if not shown:
