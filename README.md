@@ -21,6 +21,8 @@ or Apple's own software.
   one, many or all at once, and try new ones apart from the rest (more below)
 - **Similar songs**: asks whether two alike songs should become one, and remembers it
 - **Playlists**: make, change and delete them. Rockbox shows them in its own menu
+- **Rockbox's settings**: about 190 of them, with search, an equalizer and shortcuts, set
+  comfortably on the computer (more below)
 - **Themes**: drop zip files or folders on the window to add them, see what
   each theme looks like, choose one, and remove the ones you don't want. It can
   also clean up what removed themes left behind (more below)
@@ -57,8 +59,8 @@ on the computer, one at a time, and then copied. Your own files are never change
   turns FLAC and ALAC above CD quality into 16 bit and at most 48 kHz
 - **Already there**: a song with the same title, artist, album and length, wherever it
   is on the iPod. They are found through Rockbox's database, so that is quick
-- **Finding new songs by itself**: Rockbox's own setting, which looks for changes when
-  it starts. The app makes it offer a restart after you added songs
+- **Finding new songs by itself**: Rockbox's own setting, in Settings → Library and Files. It looks
+  for changes when it starts, so the app makes it offer a restart after you added songs
 - An interrupted copy never leaves half a song in your music. If the cable was pulled while
   copying, the disk itself can be damaged, so the app offers to repair it before it writes more
 
@@ -89,7 +91,7 @@ Each computer has its own sync folders, cover size and other choices for each iP
 
 Next to each encrypted file is a list of keyed hashes of the songs that computer syncs, so
 another one can tell that a song is still needed. *Find New Songs by Itself* is Rockbox's
-own setting, so it is read from the iPod and the same on every computer.
+own setting, in the Settings tab, so it is the same on every computer.
 
 ### Formats
 
@@ -133,6 +135,24 @@ the iPod, in `.ipod-companion/choices.json`, so other computers know them too.
 They are `.m3u8` files in Rockbox's playlist folder (`/Playlists`), made of songs that are on the
 iPod. Moving, merging or deleting songs in the app keeps them right. Older `.m3u` files are
 shown too and become `.m3u8` when you change them.
+
+## Settings
+
+Everything Rockbox 4.0 keeps in `config.cfg` for an iPod Video, except recording, radio, level
+meters and voice. *USB Mode* is left out too, because with *Charge Only* the iPod doesn't show up
+on computers. How it looks (font, colors, icons) is in the Themes tab, because a theme sets it.
+
+- Changes are collected until you press **Apply**. Rockbox reads them when it restarts, so
+  it asks to reboot when you unplug the iPod. If you don't, and change a setting on the iPod, Rockbox
+  writes its old ones again
+- An arrow next to a setting takes it back to Rockbox's own value. Settings the app doesn't know stay
+  as they are
+- **Equalizer**: presets of your own are saved in `.rockbox/eqs`, where Rockbox finds them too
+- **Shortcuts**: Rockbox's Shortcuts menu (`.rockbox/shortcuts.txt`)
+- **Name**: what this app calls the iPod (`.rockbox/playername.txt`)
+
+`ipod_companion/options.py` describes the settings. The tests compare it with
+`tests/rockbox-4.0.json`, which was taken from Rockbox's source.
 
 ## Themes
 

@@ -8,6 +8,9 @@ from gi.repository import Adw, Gdk, Gio, GLib, Graphene, Gsk, Gtk, Pango
 
 from . import preview, themes
 from .disk import writing
+from .option_rows import Rows
+from .options import LOOK_PAGE
+from .settings_page import scrolled, sub_page
 from .widgets import BusyCard, drop_card, plural
 
 DATA = os.path.join(GLib.get_user_data_dir(), "ipod-companion")
@@ -94,7 +97,11 @@ class ThemesPage(Adw.Bin):
         self._stale = True
 
         self.stack = Gtk.Stack(transition_type=Gtk.StackTransitionType.CROSSFADE)
-        self.set_child(self.stack)
+        self.navigation = Adw.NavigationView()
+        self.navigation.add(Adw.NavigationPage(child=self.stack, title="Themes", tag="themes"))
+        self.navigation.connect("popped", lambda *_: self._close_look())
+        self.set_child(self.navigation)
+        self._look = None
         waiting = Adw.StatusPage(title="Reading Your Themes…")
         waiting.set_paintable(Adw.SpinnerPaintable(widget=waiting))
         self.stack.add_named(waiting, "waiting")
@@ -122,6 +129,15 @@ class ThemesPage(Adw.Bin):
         self.group.add(self.flow)
         box.append(self.group)
 
+        self.tuning = Adw.PreferencesGroup()
+        tune = Adw.ActionRow(title="Fine-Tune the Look", subtitle="Font, colors, bars and icons. Choosing a theme sets most of them",
+                             activatable=True)
+        tune.add_prefix(Gtk.Image(icon_name="applications-graphics-symbolic"))
+        tune.add_suffix(Gtk.Image(icon_name="go-next-symbolic"))
+        tune.connect("activated", lambda *_: self.open_look())
+        self.tuning.add(tune)
+        box.append(self.tuning)
+
         self.leftovers = Adw.PreferencesGroup()
         self.leftover_row = Adw.ActionRow(title="Files No Theme Uses")
         self.leftover_row.add_prefix(Gtk.Image(icon_name="user-trash-full-symbolic"))
@@ -131,12 +147,26 @@ class ThemesPage(Adw.Bin):
         self.leftovers.add(self.leftover_row)
         box.append(self.leftovers)
 
+    def open_look(self):
+        if self._look or not self.found or not self.window.model.saved:
+            return
+        self._look = Rows(self.window)
+        page = sub_page(self.navigation, LOOK_PAGE.title, "look", scrolled(self._look.groups(LOOK_PAGE)))
+        page.set_sensitive(self.window.writable)
+        self.navigation.push(page)
+
+    def _close_look(self):
+        if self._look:
+            self._look.release()
+        self._look = None
+
     # ---- reading
 
     def set_ipod(self, report):
         """Show the themes of this iPod, or none."""
         if not report:
             self._job += 1
+            self.navigation.pop_to_tag("themes")
             self.found = self.collection = None
             self._previews = {}
             self._stale = True
@@ -231,6 +261,7 @@ class ThemesPage(Adw.Bin):
         self.busy_card.start(title)
         self.top.set_visible_child_name("busy")
         self.group.set_sensitive(False)
+        self.tuning.set_sensitive(False)
         self.leftovers.set_sensitive(False)
         self.window.set_busy(True)
         shown, root = [0.0], self.found.root
@@ -253,6 +284,7 @@ class ThemesPage(Adw.Bin):
             self.busy = False
             self.top.set_visible_child_name("drop")
             self.group.set_sensitive(True)
+            self.tuning.set_sensitive(True)
             self.leftovers.set_sensitive(True)
             self.window.set_busy(False)
             if self.found:
@@ -337,6 +369,7 @@ class ThemesPage(Adw.Bin):
 
         def done(_):
             self.window.new_theme = theme.name if running else None
+            self.window.model.discard({option.key.lower() for option in LOOK_PAGE.options})
             self.window.toast(f"When you unplug your iPod it asks to reboot. Press Select to see {theme.name}."
                               if running else f"Rockbox starts with {theme.name}", timeout=8)
         self._work(f"Setting Up {theme.name}…",

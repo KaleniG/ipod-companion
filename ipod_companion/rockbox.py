@@ -159,8 +159,19 @@ def _tags_of(root, path):
     raise ValueError("not in the database")
 
 
+NAME = ".rockbox/playername.txt"
+
+
+def own_name(root):
+    """The name given in this app. Rockbox makes the file too, with only "Rockbox!" in it."""
+    name = " ".join("".join(_lines(os.path.join(root, NAME))[:1]).split())
+    return "" if name == "Rockbox!" else name[:60]
+
+
 def ipod_name(root):
-    """The name given to the iPod in iTunes: the title of its main playlist."""
+    """The name given to the iPod here or in iTunes, where it is the title of its main playlist."""
+    if own_name(root):
+        return own_name(root)
     try:
         with open(os.path.join(root, "iPod_Control", "iTunes", "iTunesDB"), "rb") as f:
             data = f.read()

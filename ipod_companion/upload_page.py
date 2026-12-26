@@ -85,26 +85,18 @@ class UploadPage(Adw.Bin):
             how.add(row)
             self.option_rows[name] = row
 
-        rockbox = Adw.PreferencesGroup(title="On Your iPod", description="Rockbox’s own setting, the same on every computer")
-        self.settings.append(rockbox)
-        self.update_row = Adw.SwitchRow(title="Find New Songs by Itself")
-        self.update_row.connect("notify::active", self._on_update_row)
-        rockbox.add(self.update_row)
-
     # ---- the iPod
 
     def read(self, found):
         """What this page needs from an iPod. Runs in a thread."""
-        return (computer.load(found.root, found.usb.serial, DATA, music.Options.load(OLD_SETTINGS)),
-                music.updates_itself(found.root))
+        return computer.load(found.root, found.usb.serial, DATA, music.Options.load(OLD_SETTINGS))
 
     def set_ipod(self, report):
         before, self.found = self.found, report.found if report else None
         if not report:
             return
-        setup, updates_itself = report.extra["upload"]
+        setup = report.extra["upload"]
         self.allow()
-        self._show_update_row(updates_itself)
         if before and (before.root, before.usb.path) == (self.found.root, self.found.usb.path):
             return  # read again; what is shown here is newer
         self.setup = setup
@@ -161,14 +153,6 @@ class UploadPage(Adw.Bin):
         when = GLib.DateTime.new_from_unix_local(int(self.setup.synced))
         self.sync_row.set_subtitle("Last on " + when.format("%-d %B, %H:%M") if self.setup.synced else "")
 
-    def _show_update_row(self, active):
-        self._filling = True
-        self.update_row.set_active(active)
-        self._filling = False
-        self.update_row.set_subtitle(
-            "After you add songs and unplug your iPod, it asks to reboot. Press Select, the middle button" if active else
-            "Without it, choose Settings → General Settings → Database → Update Now after adding songs")
-
     # ---- the choices
 
     def _save(self):
@@ -190,12 +174,6 @@ class UploadPage(Adw.Bin):
         if not self._filling:
             self.setup.auto = value
             self._save()
-
-    def _on_update_row(self, row, _):
-        if self._filling or not self.found:
-            return
-        wanted, root, running = row.get_active(), self.found.root, self.found.usb.rockbox_mode
-        self._work(None, lambda _: music.set_updates_itself(root, wanted, running), lambda _: self._show_update_row(wanted))
 
     def _add_folders(self, paths):
         root = os.path.realpath(self.found.root)

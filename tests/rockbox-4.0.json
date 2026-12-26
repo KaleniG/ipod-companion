@@ -1,0 +1,1754 @@
+{
+"Disable main menu scrolling": {
+"banned": false,
+"default": "off",
+"kind": "choice",
+"values": [
+"off",
+"on"
+]
+},
+"No Backlight On Selected Actions": {
+"banned": true,
+"default": "off",
+"kind": "choice",
+"values": [
+"off",
+"on"
+]
+},
+"Screen Scrolls Out Of View": {
+"banned": false,
+"default": "off",
+"kind": "choice",
+"values": [
+"off",
+"on"
+]
+},
+"Selective Backlight Actions": {
+"banned": true,
+"default": "0",
+"high": 2048,
+"kind": "number",
+"low": 0,
+"step": 2
+},
+"Semitone pitch change": {
+"banned": false,
+"default": "off",
+"kind": "choice",
+"values": [
+"off",
+"on"
+]
+},
+"Timestretch mode": {
+"banned": false,
+"default": "off",
+"kind": "choice",
+"values": [
+"off",
+"on"
+]
+},
+"accessory power supply": {
+"banned": false,
+"default": "on",
+"kind": "choice",
+"values": [
+"off",
+"on"
+]
+},
+"afr enabled": {
+"banned": false,
+"default": "off",
+"kind": "choice",
+"values": [
+"off",
+"weak",
+"moderate",
+"strong"
+]
+},
+"alarm wakeup screen": {
+"banned": false,
+"default": "wps",
+"kind": "choice",
+"values": [
+"wps",
+"fm",
+"rec"
+]
+},
+"album art": {
+"banned": false,
+"default": "prefer embedded",
+"kind": "choice",
+"values": [
+"off",
+"prefer embedded",
+"prefer image file"
+]
+},
+"antiskip": {
+"banned": false,
+"default": "5",
+"kind": "choice",
+"values": [
+"5",
+"15",
+"30",
+"60",
+"120",
+"180",
+"300",
+"600"
+]
+},
+"autocreate bookmarks": {
+"banned": false,
+"default": "off",
+"kind": "choice",
+"values": [
+"off",
+"on",
+"ask",
+"recent only - on",
+"recent only - ask"
+]
+},
+"autoload bookmarks": {
+"banned": false,
+"default": "off",
+"kind": "choice",
+"values": [
+"off",
+"on",
+"ask"
+]
+},
+"autoresume enable": {
+"banned": false,
+"default": "off",
+"kind": "choice",
+"values": [
+"off",
+"on"
+]
+},
+"autoresume next track": {
+"banned": false,
+"default": "never",
+"kind": "choice",
+"values": [
+"never",
+"all",
+"custom"
+]
+},
+"autoresume next track paths": {
+"banned": false,
+"default": "/podcast:/podcasts",
+"kind": "other"
+},
+"autoupdate bookmarks": {
+"banned": false,
+"default": "off",
+"kind": "choice",
+"values": [
+"off",
+"on"
+]
+},
+"backdrop": {
+"banned": false,
+"default": "/.rockbox/backdrops/cabbiev2.bmp",
+"kind": "other"
+},
+"background color": {
+"banned": false,
+"default": "000000",
+"kind": "color"
+},
+"backlight fade in": {
+"banned": false,
+"default": "300",
+"kind": "choice",
+"values": [
+"off",
+"100",
+"200",
+"300",
+"500",
+"1000",
+"2000"
+]
+},
+"backlight fade out": {
+"banned": false,
+"default": "2000",
+"kind": "choice",
+"values": [
+"off",
+"100",
+"200",
+"300",
+"500",
+"1000",
+"2000",
+"3000",
+"5000",
+"10000"
+]
+},
+"backlight filters first keypress": {
+"banned": false,
+"default": "off",
+"kind": "choice",
+"values": [
+"off",
+"on"
+]
+},
+"backlight on button hold": {
+"banned": false,
+"default": "off",
+"kind": "choice",
+"values": [
+"normal",
+"off",
+"on"
+]
+},
+"backlight timeout": {
+"banned": false,
+"default": "15",
+"kind": "choice",
+"values": [
+"off",
+"on",
+"1",
+"2",
+"3",
+"4",
+"5",
+"6",
+"7",
+"8",
+"9",
+"10",
+"15",
+"20",
+"25",
+"30",
+"45",
+"60",
+"90",
+"120",
+"180",
+"240",
+"300"
+]
+},
+"backlight timeout plugged": {
+"banned": false,
+"default": "15",
+"kind": "choice",
+"values": [
+"off",
+"on",
+"1",
+"2",
+"3",
+"4",
+"5",
+"6",
+"7",
+"8",
+"9",
+"10",
+"15",
+"20",
+"25",
+"30",
+"45",
+"60",
+"90",
+"120",
+"180",
+"240",
+"300"
+]
+},
+"balance": {
+"banned": false,
+"default": "0",
+"high": 100,
+"kind": "number",
+"low": -100,
+"step": 1
+},
+"bass": {
+"banned": false,
+"default": "0",
+"high": 12,
+"kind": "number",
+"low": -12,
+"step": 1
+},
+"bass cutoff": {
+"banned": false,
+"default": "1",
+"high": 4,
+"kind": "number",
+"low": 1,
+"step": 1
+},
+"battery capacity": {
+"banned": false,
+"default": "600",
+"high": 3000,
+"kind": "number",
+"low": 300,
+"step": 50
+},
+"battery display": {
+"banned": false,
+"default": "graphic",
+"kind": "choice",
+"values": [
+"graphic",
+"numeric"
+]
+},
+"beep": {
+"banned": false,
+"default": "off",
+"kind": "choice",
+"values": [
+"off",
+"weak",
+"moderate",
+"strong"
+]
+},
+"bidir limit": {
+"banned": false,
+"default": "50",
+"high": 200,
+"kind": "number",
+"low": 0,
+"step": 25
+},
+"brightness": {
+"banned": false,
+"default": "16",
+"high": 32,
+"kind": "number",
+"low": 1,
+"step": 1
+},
+"caption backlight": {
+"banned": false,
+"default": "off",
+"kind": "choice",
+"values": [
+"off",
+"on"
+]
+},
+"car adapter mode": {
+"banned": false,
+"default": "off",
+"kind": "choice",
+"values": [
+"off",
+"on"
+]
+},
+"channels": {
+"banned": false,
+"default": "stereo",
+"kind": "choice",
+"values": [
+"stereo",
+"mono",
+"custom",
+"mono left",
+"mono right",
+"karaoke"
+]
+},
+"clear settings on hold": {
+"banned": false,
+"default": "on",
+"kind": "choice",
+"values": [
+"off",
+"on"
+]
+},
+"compressor attack time": {
+"banned": false,
+"default": "5",
+"high": 30,
+"kind": "number",
+"low": 0,
+"step": 5
+},
+"compressor knee": {
+"banned": false,
+"default": "soft knee",
+"kind": "choice",
+"values": [
+"hard knee",
+"soft knee"
+]
+},
+"compressor makeup gain": {
+"banned": false,
+"default": "auto",
+"kind": "choice",
+"values": [
+"off",
+"auto"
+]
+},
+"compressor ratio": {
+"banned": false,
+"default": "4:1",
+"kind": "choice",
+"values": [
+"2:1",
+"4:1",
+"6:1",
+"10:1",
+"limit"
+]
+},
+"compressor release time": {
+"banned": false,
+"default": "500",
+"high": 1000,
+"kind": "number",
+"low": 100,
+"step": 100
+},
+"compressor threshold": {
+"banned": false,
+"default": "0",
+"high": 0,
+"kind": "number",
+"low": -24,
+"step": 3
+},
+"constrain next folder": {
+"banned": false,
+"default": "off",
+"kind": "choice",
+"values": [
+"off",
+"on"
+]
+},
+"crossfade": {
+"banned": false,
+"default": "off",
+"kind": "choice",
+"values": [
+"off",
+"auto track change",
+"man track skip",
+"shuffle",
+"shuffle or man track skip",
+"always"
+]
+},
+"crossfade fade in delay": {
+"banned": false,
+"default": "0",
+"high": 7,
+"kind": "number",
+"low": 0,
+"step": 1
+},
+"crossfade fade in duration": {
+"banned": false,
+"default": "2",
+"high": 15,
+"kind": "number",
+"low": 0,
+"step": 1
+},
+"crossfade fade out delay": {
+"banned": false,
+"default": "0",
+"high": 7,
+"kind": "number",
+"low": 0,
+"step": 1
+},
+"crossfade fade out duration": {
+"banned": false,
+"default": "2",
+"high": 15,
+"kind": "number",
+"low": 0,
+"step": 1
+},
+"crossfade fade out mode": {
+"banned": false,
+"default": "crossfade",
+"kind": "choice",
+"values": [
+"crossfade",
+"mix"
+]
+},
+"crossfeed": {
+"banned": false,
+"default": "off",
+"kind": "choice",
+"values": [
+"off",
+"meier",
+"custom"
+]
+},
+"crossfeed cross gain": {
+"banned": false,
+"default": "-60",
+"high": -30,
+"kind": "number",
+"low": -120,
+"step": 5
+},
+"crossfeed direct gain": {
+"banned": false,
+"default": "-15",
+"high": 0,
+"kind": "number",
+"low": -60,
+"step": 5
+},
+"crossfeed hf attenuation": {
+"banned": false,
+"default": "-160",
+"high": -60,
+"kind": "number",
+"low": -240,
+"step": 5
+},
+"crossfeed hf cutoff": {
+"banned": false,
+"default": "700",
+"high": 2000,
+"kind": "number",
+"low": 500,
+"step": 100
+},
+"cuesheet support": {
+"banned": true,
+"default": "off",
+"kind": "choice",
+"values": [
+"off",
+"on"
+]
+},
+"database path": {
+"banned": false,
+"default": "/.rockbox",
+"kind": "other"
+},
+"database scan paths": {
+"banned": false,
+"default": "/",
+"kind": "other"
+},
+"default browser": {
+"banned": false,
+"default": "files",
+"kind": "choice",
+"values": [
+"files",
+"database",
+"playlists"
+]
+},
+"default codepage": {
+"banned": false,
+"default": "utf-8",
+"kind": "choice",
+"values": [
+"iso8859-1",
+"iso8859-7",
+"iso8859-8",
+"cp1251",
+"iso8859-11",
+"cp1256",
+"iso8859-9",
+"iso8859-2",
+"cp1250",
+"cp1252",
+"sjis",
+"gb2312",
+"ksx1001",
+"big5",
+"utf-8"
+]
+},
+"delay before resume": {
+"banned": false,
+"default": "5",
+"high": 30,
+"kind": "number",
+"low": 5,
+"step": 5
+},
+"dircache": {
+"banned": true,
+"default": "on",
+"kind": "choice",
+"values": [
+"off",
+"on"
+]
+},
+"disable autoresume if phones not present": {
+"banned": false,
+"default": "off",
+"kind": "choice",
+"values": [
+"off",
+"on"
+]
+},
+"disk spindown": {
+"banned": false,
+"default": "5",
+"high": 254,
+"kind": "number",
+"low": 3,
+"step": 1
+},
+"dithering enabled": {
+"banned": false,
+"default": "off",
+"kind": "choice",
+"values": [
+"off",
+"on"
+]
+},
+"eq enabled": {
+"banned": false,
+"default": "off",
+"kind": "choice",
+"values": [
+"off",
+"on"
+]
+},
+"eq high shelf filter": {
+"banned": true,
+"kind": "custom"
+},
+"eq low shelf filter": {
+"banned": true,
+"kind": "custom"
+},
+"eq peak filter 1": {
+"banned": true,
+"kind": "custom"
+},
+"eq peak filter 2": {
+"banned": true,
+"kind": "custom"
+},
+"eq peak filter 3": {
+"banned": true,
+"kind": "custom"
+},
+"eq peak filter 4": {
+"banned": true,
+"kind": "custom"
+},
+"eq peak filter 5": {
+"banned": true,
+"kind": "custom"
+},
+"eq peak filter 6": {
+"banned": true,
+"kind": "custom"
+},
+"eq peak filter 7": {
+"banned": true,
+"kind": "custom"
+},
+"eq peak filter 8": {
+"banned": true,
+"kind": "custom"
+},
+"eq precut": {
+"banned": false,
+"default": "0",
+"high": 240,
+"kind": "number",
+"low": 0,
+"step": 1
+},
+"filetype colours": {
+"banned": false,
+"default": "-",
+"kind": "other"
+},
+"fms": {
+"banned": false,
+"default": "cabbiev2",
+"kind": "other"
+},
+"folder navigation": {
+"banned": false,
+"default": "off",
+"kind": "choice",
+"values": [
+"off",
+"on",
+"random"
+]
+},
+"follow playlist": {
+"banned": false,
+"default": "off",
+"kind": "choice",
+"values": [
+"off",
+"on"
+]
+},
+"font": {
+"banned": false,
+"default": "15-Adobe-Helvetica",
+"kind": "other"
+},
+"foreground color": {
+"banned": false,
+"default": "cecfce",
+"kind": "color"
+},
+"gather runtime data": {
+"banned": false,
+"default": "off",
+"kind": "choice",
+"values": [
+"off",
+"on"
+]
+},
+"glyphs": {
+"banned": false,
+"default": "250",
+"high": 65540,
+"kind": "number",
+"low": 50,
+"step": 10
+},
+"hardware keyclick": {
+"banned": false,
+"default": "off",
+"kind": "choice",
+"values": [
+"off",
+"on"
+]
+},
+"hold_lr_for_scroll_in_list": {
+"banned": false,
+"default": "on",
+"kind": "choice",
+"values": [
+"off",
+"on"
+]
+},
+"hotkey tree": {
+"banned": false,
+"default": "off",
+"kind": "choice",
+"values": [
+"off",
+"properties",
+"pictureflow",
+"open with",
+"delete",
+"insert",
+"insert shuffled"
+]
+},
+"hotkey wps": {
+"banned": false,
+"default": "view playlist",
+"kind": "choice",
+"values": [
+"off",
+"view playlist",
+"show track info",
+"pitchscreen",
+"open with",
+"delete",
+"bookmark",
+"plugin",
+"bookmark list"
+]
+},
+"iconset": {
+"banned": false,
+"default": "tango_icons.16x16",
+"kind": "other"
+},
+"idle poweroff": {
+"banned": false,
+"default": "10",
+"high": 60,
+"kind": "number",
+"low": 0,
+"step": 1
+},
+"kbd": {
+"banned": false,
+"default": "-",
+"kind": "other"
+},
+"keep current track when replacing playlist": {
+"banned": false,
+"default": "on",
+"kind": "choice",
+"values": [
+"off",
+"on"
+]
+},
+"keyclick": {
+"banned": false,
+"default": "off",
+"kind": "choice",
+"values": [
+"off",
+"weak",
+"moderate",
+"strong"
+]
+},
+"keyclick repeats": {
+"banned": false,
+"default": "off",
+"kind": "choice",
+"values": [
+"off",
+"on"
+]
+},
+"keypress restarts sleeptimer": {
+"banned": false,
+"default": "off",
+"kind": "choice",
+"values": [
+"off",
+"on"
+]
+},
+"lang": {
+"banned": false,
+"default": "",
+"kind": "other"
+},
+"lcd sleep after backlight off": {
+"banned": false,
+"default": "5",
+"kind": "choice",
+"values": [
+"off",
+"on",
+"1",
+"2",
+"3",
+"4",
+"5",
+"6",
+"7",
+"8",
+"9",
+"10",
+"15",
+"20",
+"25",
+"30",
+"45",
+"60",
+"90",
+"120",
+"180",
+"240",
+"300"
+]
+},
+"line selector end color": {
+"banned": false,
+"default": "b58e00",
+"kind": "color"
+},
+"line selector start color": {
+"banned": false,
+"default": "ffeb9c",
+"kind": "color"
+},
+"line selector text color": {
+"banned": false,
+"default": "000000",
+"kind": "color"
+},
+"lineout": {
+"banned": false,
+"default": "on",
+"kind": "choice",
+"values": [
+"off",
+"on"
+]
+},
+"list order": {
+"banned": false,
+"default": "ascending",
+"kind": "choice",
+"values": [
+"descending",
+"ascending"
+]
+},
+"list separator color": {
+"banned": false,
+"default": "808080",
+"kind": "color"
+},
+"list separator height": {
+"banned": false,
+"default": "off",
+"kind": "choice",
+"values": [
+"auto",
+"off",
+"1",
+"2",
+"3",
+"4",
+"5",
+"7",
+"9",
+"11",
+"13",
+"16",
+"20",
+"25",
+"30"
+]
+},
+"list wraparound": {
+"banned": false,
+"default": "on",
+"kind": "choice",
+"values": [
+"off",
+"on"
+]
+},
+"max files in dir": {
+"banned": true,
+"default": "5000",
+"high": 100000,
+"kind": "number",
+"low": 1000,
+"step": 1000
+},
+"max files in playlist": {
+"banned": true,
+"default": "2000",
+"high": 32000,
+"kind": "number",
+"low": 1000,
+"step": 1000
+},
+"morse input": {
+"banned": false,
+"default": "off",
+"kind": "choice",
+"values": [
+"off",
+"on"
+]
+},
+"party mode": {
+"banned": false,
+"default": "off",
+"kind": "choice",
+"values": [
+"off",
+"on"
+]
+},
+"pause on headphone unplug": {
+"banned": false,
+"default": "off",
+"kind": "choice",
+"values": [
+"off",
+"pause",
+"pause and resume"
+]
+},
+"pbe": {
+"banned": false,
+"default": "0",
+"high": 100,
+"kind": "number",
+"low": 0,
+"step": 25
+},
+"pbe precut": {
+"banned": false,
+"default": "-25",
+"high": 0,
+"kind": "number",
+"low": -45,
+"step": 1
+},
+"perceptual volume step count": {
+"banned": false,
+"default": "50",
+"high": 100,
+"kind": "number",
+"low": 10,
+"step": 5
+},
+"play log": {
+"banned": false,
+"default": "off",
+"kind": "choice",
+"values": [
+"off",
+"on"
+]
+},
+"play selected": {
+"banned": false,
+"default": "on",
+"kind": "choice",
+"values": [
+"off",
+"on"
+]
+},
+"playback frequency": {
+"banned": false,
+"default": "auto",
+"kind": "choice",
+"values": [
+"auto",
+"44100",
+"48000"
+]
+},
+"playlist catalog directory": {
+"banned": false,
+"default": "/Playlists",
+"kind": "other"
+},
+"playlist viewer icons": {
+"banned": false,
+"default": "on",
+"kind": "choice",
+"values": [
+"off",
+"on"
+]
+},
+"playlist viewer indices": {
+"banned": false,
+"default": "on",
+"kind": "choice",
+"values": [
+"off",
+"on"
+]
+},
+"playlist viewer track display": {
+"banned": false,
+"default": "track name",
+"kind": "choice",
+"values": [
+"track name",
+"full path",
+"title and album from tags",
+"title from tags"
+]
+},
+"prevent track skip": {
+"banned": false,
+"default": "off",
+"kind": "choice",
+"values": [
+"off",
+"on"
+]
+},
+"qs bottom": {
+"banned": true,
+"kind": "custom"
+},
+"qs left": {
+"banned": true,
+"kind": "custom"
+},
+"qs right": {
+"banned": true,
+"kind": "custom"
+},
+"qs top": {
+"banned": true,
+"kind": "custom"
+},
+"recursive directory insert": {
+"banned": false,
+"default": "on",
+"kind": "choice",
+"values": [
+"off",
+"on",
+"ask"
+]
+},
+"repeat": {
+"banned": false,
+"default": "off",
+"kind": "choice",
+"values": [
+"off",
+"all",
+"one",
+"shuffle",
+"ab"
+]
+},
+"replaygain noclip": {
+"banned": false,
+"default": "off",
+"kind": "choice",
+"values": [
+"off",
+"on"
+]
+},
+"replaygain preamp": {
+"banned": false,
+"default": "0",
+"high": 120,
+"kind": "number",
+"low": -120,
+"step": 5
+},
+"replaygain type": {
+"banned": false,
+"default": "track shuffle",
+"kind": "choice",
+"values": [
+"track",
+"album",
+"track shuffle",
+"off"
+]
+},
+"resume rewind": {
+"banned": false,
+"default": "0",
+"high": 60,
+"kind": "number",
+"low": 0,
+"step": 5
+},
+"rewind across tracks": {
+"banned": false,
+"default": "off",
+"kind": "choice",
+"values": [
+"off",
+"on"
+]
+},
+"rewind duration on pause": {
+"banned": false,
+"default": "0",
+"high": 15,
+"kind": "number",
+"low": 0,
+"step": 1
+},
+"root menu order": {
+"banned": true,
+"kind": "custom"
+},
+"sbs": {
+"banned": false,
+"default": "-",
+"kind": "other"
+},
+"scan min step": {
+"banned": false,
+"default": "1",
+"high": 60,
+"kind": "number",
+"low": 1,
+"step": 1
+},
+"screen scroll step": {
+"banned": false,
+"default": "16",
+"high": 320,
+"kind": "number",
+"low": 1,
+"step": 1
+},
+"scroll delay": {
+"banned": false,
+"default": "1000",
+"high": 3000,
+"kind": "number",
+"low": 0,
+"step": 100
+},
+"scroll paginated": {
+"banned": false,
+"default": "off",
+"kind": "choice",
+"values": [
+"off",
+"on"
+]
+},
+"scroll speed": {
+"banned": false,
+"default": "9",
+"high": 17,
+"kind": "number",
+"low": 0,
+"step": 1
+},
+"scroll step": {
+"banned": false,
+"default": "6",
+"high": 320,
+"kind": "number",
+"low": 1,
+"step": 1
+},
+"scrollbar": {
+"banned": false,
+"default": "left",
+"kind": "choice",
+"values": [
+"off",
+"left",
+"right"
+]
+},
+"scrollbar width": {
+"banned": false,
+"default": "6",
+"high": 32,
+"kind": "number",
+"low": 3,
+"step": 1
+},
+"seek acceleration": {
+"banned": false,
+"default": "normal",
+"kind": "choice",
+"values": [
+"very fast",
+"fast",
+"normal",
+"slow",
+"very slow"
+]
+},
+"selector type": {
+"banned": false,
+"default": "bar (gradient)",
+"kind": "choice",
+"values": [
+"pointer",
+"bar (inverse)",
+"bar (color)",
+"bar (gradient)"
+]
+},
+"serial bitrate": {
+"banned": false,
+"default": "auto",
+"kind": "choice",
+"values": [
+"auto",
+"9600",
+"19200",
+"38400",
+"57600"
+]
+},
+"shortcuts instead of quickscreen": {
+"banned": false,
+"default": "off",
+"kind": "choice",
+"values": [
+"off",
+"on"
+]
+},
+"show filename exts": {
+"banned": false,
+"default": "view_all",
+"kind": "choice",
+"values": [
+"off",
+"on",
+"unknown",
+"view_all"
+]
+},
+"show files": {
+"banned": false,
+"default": "supported",
+"kind": "choice",
+"values": [
+"all",
+"supported",
+"music",
+"playlists"
+]
+},
+"show icons": {
+"banned": false,
+"default": "on",
+"kind": "choice",
+"values": [
+"off",
+"on"
+]
+},
+"show path in browser": {
+"banned": false,
+"default": "current directory",
+"kind": "choice",
+"values": [
+"off",
+"current directory",
+"full path"
+]
+},
+"show queue options": {
+"banned": false,
+"default": "off",
+"kind": "choice",
+"values": [
+"off",
+"on",
+"in submenu"
+]
+},
+"show shuffled adding options": {
+"banned": false,
+"default": "on",
+"kind": "choice",
+"values": [
+"off",
+"on"
+]
+},
+"show shutdown message": {
+"banned": false,
+"default": "on",
+"kind": "choice",
+"values": [
+"off",
+"on"
+]
+},
+"shuffle": {
+"banned": false,
+"default": "off",
+"kind": "choice",
+"values": [
+"off",
+"on"
+]
+},
+"side only": {
+"banned": false,
+"default": "off",
+"kind": "choice",
+"values": [
+"off",
+"on"
+]
+},
+"single mode": {
+"banned": false,
+"default": "off",
+"kind": "choice",
+"values": [
+"off",
+"track",
+"album",
+"album artist",
+"artist",
+"composer",
+"work",
+"genre"
+]
+},
+"skip length": {
+"banned": false,
+"default": "track",
+"kind": "choice",
+"values": [
+"outro",
+"track",
+"1",
+"2",
+"3",
+"4",
+"5",
+"6",
+"7",
+"8",
+"9",
+"10",
+"15",
+"20",
+"25",
+"30",
+"45",
+"60",
+"90",
+"120",
+"180",
+"240",
+"300",
+"600",
+"900"
+]
+},
+"sleeptimer duration": {
+"banned": false,
+"default": "30",
+"high": 300,
+"kind": "number",
+"low": 5,
+"step": 5
+},
+"sleeptimer on startup": {
+"banned": false,
+"default": "off",
+"kind": "choice",
+"values": [
+"off",
+"on"
+]
+},
+"sort case": {
+"banned": false,
+"default": "off",
+"kind": "choice",
+"values": [
+"off",
+"on"
+]
+},
+"sort dirs": {
+"banned": false,
+"default": "alpha",
+"kind": "choice",
+"values": [
+"alpha",
+"oldest",
+"newest"
+]
+},
+"sort files": {
+"banned": false,
+"default": "alpha",
+"kind": "choice",
+"values": [
+"alpha",
+"oldest",
+"newest",
+"type"
+]
+},
+"sort interpret number": {
+"banned": false,
+"default": "numbers",
+"kind": "choice",
+"values": [
+"digits",
+"numbers"
+]
+},
+"start directory": {
+"banned": false,
+"default": "/",
+"kind": "other"
+},
+"start in screen": {
+"banned": false,
+"default": "root",
+"kind": "choice",
+"values": [
+"previous",
+"root",
+"files",
+"db",
+"wps",
+"menu",
+"recording",
+"radio",
+"bookmarks",
+"plugin"
+]
+},
+"statusbar": {
+"banned": false,
+"default": "top",
+"kind": "choice",
+"values": [
+"off",
+"top",
+"bottom"
+]
+},
+"stereo_width": {
+"banned": false,
+"default": "100",
+"high": 250,
+"kind": "number",
+"low": 0,
+"step": 5
+},
+"surround balance": {
+"banned": false,
+"default": "35",
+"high": 99,
+"kind": "number",
+"low": 0,
+"step": 1
+},
+"surround enabled": {
+"banned": false,
+"default": "off",
+"kind": "choice",
+"values": [
+"off",
+"5",
+"8",
+"10",
+"15",
+"30"
+]
+},
+"surround mix": {
+"banned": false,
+"default": "50",
+"high": 100,
+"kind": "number",
+"low": 0,
+"step": 5
+},
+"surround_fx1": {
+"banned": false,
+"default": "3400",
+"high": 8000,
+"kind": "number",
+"low": 600,
+"step": 200
+},
+"surround_fx2": {
+"banned": false,
+"default": "320",
+"high": 400,
+"kind": "number",
+"low": 40,
+"step": 40
+},
+"tagcache_autoupdate": {
+"banned": true,
+"default": "off",
+"kind": "choice",
+"values": [
+"off",
+"on"
+]
+},
+"tagcache_ram": {
+"banned": true,
+"default": "off",
+"kind": "choice",
+"values": [
+"off",
+"on",
+"quick"
+]
+},
+"time format": {
+"banned": false,
+"default": "24hour",
+"kind": "choice",
+"values": [
+"24hour",
+"12hour"
+]
+},
+"timestretch enabled": {
+"banned": false,
+"default": "off",
+"kind": "choice",
+"values": [
+"off",
+"on"
+]
+},
+"treble": {
+"banned": false,
+"default": "0",
+"high": 12,
+"kind": "number",
+"low": -12,
+"step": 1
+},
+"treble cutoff": {
+"banned": false,
+"default": "1",
+"high": 4,
+"kind": "number",
+"low": 1,
+"step": 1
+},
+"ui viewport": {
+"banned": false,
+"default": "-",
+"kind": "other"
+},
+"usb charging": {
+"banned": false,
+"default": "on",
+"kind": "choice",
+"values": [
+"off",
+"on",
+"force"
+]
+},
+"usb hid": {
+"banned": false,
+"default": "on",
+"kind": "choice",
+"values": [
+"off",
+"on"
+]
+},
+"usb keypad mode": {
+"banned": false,
+"default": "multimedia",
+"kind": "choice",
+"values": [
+"multimedia",
+"presentation",
+"browser",
+"mouse"
+]
+},
+"usb mode": {
+"banned": false,
+"default": "mass storage",
+"kind": "choice",
+"values": [
+"mass storage",
+"charge"
+]
+},
+"use most-recent-bookmarks": {
+"banned": false,
+"default": "off",
+"kind": "choice",
+"values": [
+"off",
+"on",
+"unique only",
+"one per track"
+]
+},
+"viewers iconset": {
+"banned": false,
+"default": "tango_icons_viewers.16x16",
+"kind": "other"
+},
+"volume adjustment mode": {
+"banned": false,
+"default": "direct",
+"kind": "choice",
+"values": [
+"direct",
+"perceptual"
+]
+},
+"volume display": {
+"banned": false,
+"default": "graphic",
+"kind": "choice",
+"values": [
+"graphic",
+"numeric"
+]
+},
+"volume fade": {
+"banned": false,
+"default": "on",
+"kind": "choice",
+"values": [
+"off",
+"on"
+]
+},
+"volume limit": {
+"banned": true,
+"default": "6",
+"high": 6,
+"kind": "number",
+"low": -90,
+"step": 1
+},
+"warn when erasing dynamic playlist": {
+"banned": false,
+"default": "on",
+"kind": "choice",
+"values": [
+"off",
+"on"
+]
+},
+"wps": {
+"banned": false,
+"default": "cabbiev2",
+"kind": "other"
+}
+}

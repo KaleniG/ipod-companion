@@ -68,6 +68,10 @@ flowboxchild.plain { padding: 0; }
 .similar-card { padding: 14px; }
 .player, .busy-bar { padding: 8px 12px; }
 
+/* settings */
+.changed-option .title { color: var(--accent-color); }
+.equalizer { padding: 12px 8px; }
+
 /* the little iPod */
 .ipod {
   min-width: 104px;

@@ -353,11 +353,12 @@ def change_settings(root, new, forget, running):
     reads them again when it restarts, see offer_restart.
     """
     path = _config_path(root)
+    known = {name.lower() for name in (*new, *forget)}  # some have capitals
     lines = []
     for line in _read_text(path).splitlines():
         name, separator, _ = line.partition(":")
         name = name.strip().lower()
-        if separator and not line.lstrip().startswith("#") and (name in new or name in forget):
+        if separator and not line.lstrip().startswith("#") and name in known:
             continue
         lines.append(line)
     lines += [f"{name}: {value}" for name, value in new.items()]

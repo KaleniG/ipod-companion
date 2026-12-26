@@ -21,6 +21,7 @@ SHORTCUTS = [
     ("Music", "<Alt>3"),
     ("Playlists", "<Alt>4"),
     ("Themes", "<Alt>5"),
+    ("Settings", "<Alt>6"),
     ("Keyboard Shortcuts", "<Control>question"),
     ("Close Window", "<Control>w"),
     ("Quit", "<Control>q"),
@@ -46,7 +47,7 @@ class Application(Adw.Application):
         for name, callback, accels in (
             ("about", self._about, []),
             ("shortcuts", self._shortcuts, ["<Control>question"]),
-            ("quit", lambda *_: self.quit(), ["<Control>q"]),
+            ("quit", self._quit, ["<Control>q"]),
         ):
             action = Gio.SimpleAction.new(name, None)
             action.connect("activate", callback)
@@ -61,6 +62,7 @@ class Application(Adw.Application):
         self.set_accels_for_action("win.page::music", ["<Alt>3"])
         self.set_accels_for_action("win.page::playlists", ["<Alt>4"])
         self.set_accels_for_action("win.page::themes", ["<Alt>5"])
+        self.set_accels_for_action("win.page::settings", ["<Alt>6"])
         self.set_accels_for_action("window.close", ["<Control>w"])
 
     def do_command_line(self, command_line):
@@ -92,6 +94,13 @@ class Application(Adw.Application):
             section.add(Adw.ShortcutsItem(title=title, accelerator=accelerator))
         dialog.add(section)
         dialog.present(self.get_active_window())
+
+    def _quit(self, *_):
+        window = self.get_active_window()
+        if window and window.holds_back():
+            window.close()  # which tells or asks why
+        else:
+            self.quit()  # also when a dialog is open, which close() would only close
 
     def _about(self, *_):
         Adw.AboutDialog(
