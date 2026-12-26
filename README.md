@@ -98,14 +98,26 @@ plays (WAV, AIFF, WavPack, APE, Musepack, WMA and more) are copied as they are.
 
 ## Music
 
-- **Search** looks at everything: title, artist, album, length (`3:45`), date (`2026-07-16` or
-  `july 2026`), kind (`synced`, `uploaded`, `temporary`) and format (`flac`)
+- **Search** looks at everything, or in one field with `title:` `artist:` `album:` `duration:`
+  `date:` `type:` `kind:`, like in a search engine:
+
+  | Search | Finds |
+  |---|---|
+  | `title:"hello" artist:adele` | both have to match; quotes keep words together |
+  | `duration:"3:07"` `duration:3` | exactly that long; anything from 3:00 to 3:59 |
+  | `duration:>4:00` `duration:3:00..3:30` | longer than; between. Also `<` `>=` `<=` |
+  | `date:2026-07` `date:>2025` `date:16/07/2026` | added in that month; after that year; on that day |
+  | `type:flac -kind:synced` | FLAC files, without the synced ones |
+
+  Capitals and accents make no difference, and a quote inside quotes is written `\"`
 - **Temporary songs**: drop music on this tab, or use *Try Songs*. It goes to a folder of
   its own, `Temporary`, with a playlist *Temporary Songs*. Songs you already have are skipped. *Keep*
   moves a song to the others, and so does uploading or syncing it
 - **Deleting** never touches the files on your computer. *Delete All Music and Playlists* leaves
   themes, settings and other files alone
-- **Playing** happens on the computer. A song needs far less than the iPod can deliver
+- **Playing** happens on the computer. A song needs far less than the iPod can deliver. The
+  controls fit what is played: a single song has no next one. Dialogs have their own, and listening to
+  a song in one pauses the music until the dialog is closed
 
 ### Similar songs
 

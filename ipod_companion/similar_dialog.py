@@ -3,7 +3,7 @@ import datetime
 
 from gi.repository import Adw, GLib, Gtk, Pango
 
-from .player import clock
+from .player import DialogPlayer, ListenButton, clock
 from .song_list import KINDS
 
 
@@ -13,11 +13,12 @@ class SimilarDialog(Adw.Dialog):
     done(merges, apart, later) gets lists of pairs. A merge is (the one that goes, the one that stays).
     """
 
-    def __init__(self, pairs, listen, done):
+    def __init__(self, window, pairs, done):
         super().__init__(title="Similar Songs", content_width=620, follows_content_size=False)
         self.pairs = list(pairs)
         self.count = len(self.pairs)
-        self.listen = listen
+        self.window = window
+        self.listeners = []
         self.merges, self.apart, self.later = [], [], []
         view = Adw.ToolbarView()
         self.set_child(view)
@@ -43,10 +44,25 @@ class SimilarDialog(Adw.Dialog):
         self.box.append(Gtk.Label(label="Your answers are kept on the iPod, so you are only asked once. Close this to decide "
                                         "about the rest later.", css_classes=["dim-label", "caption"], wrap=True,
                                   justify=Gtk.Justification.CENTER))
-        self.connect("closed", lambda *_: done(self.merges, self.apart, self.later + self.pairs))
+        self.controls = DialogPlayer(window, simple=True)
+        view.add_bottom_bar(self.controls)
+
+        def closed(*_):
+            self.controls.release()
+            self._forget_listeners()
+            window.end_preview()
+            done(self.merges, self.apart, self.later + self.pairs)
+        self.connect("closed", closed)
         self._show()
 
+    def _forget_listeners(self):
+        for button in self.listeners:
+            button.release()
+        self.listeners = []
+
     def _show(self):
+        self.window.preview.stop()
+        self._forget_listeners()
         if not self.pairs:
             self.close()
             return
@@ -72,10 +88,10 @@ class SimilarDialog(Adw.Dialog):
         keep = Gtk.Button(label="Keep Only This One", hexpand=True)
         keep.connect("clicked", lambda *_: self._merge(other, song))
         row.append(keep)
-        if self.listen:
-            play = Gtk.Button(icon_name="media-playback-start-symbolic", tooltip_text="Listen", css_classes=["circular"])
-            play.connect("clicked", lambda *_: self.listen(song))
-            row.append(play)
+        if self.window.player.available:
+            listen = ListenButton(self.window, song)
+            self.listeners.append(listen)
+            row.append(listen)
         card.append(row)
         return card
 

@@ -6,7 +6,7 @@ from gi.repository import Adw, Gdk, Gio, GLib, Gtk
 
 from . import APP_ID, choices, computer, device, disk, library, music, playlists
 from .models import feature_names
-from .player import Player, PlayerBar
+from .player import DialogPlayer, Player, PlayerBar
 from .playlists_page import PlaylistsPage
 from .report import gather
 from .songs_page import SongsPage
@@ -26,7 +26,7 @@ FILE_SYSTEMS = {"vfat": "FAT32", "msdos": "FAT", "exfat": "exFAT", "hfsplus": "H
 
 class Window(Adw.ApplicationWindow):
     def __init__(self, app, monitor, demo=None):
-        super().__init__(application=app, title="iPod Companion", default_width=900, default_height=820,
+        super().__init__(application=app, title="iPod Companion", default_width=980, default_height=820,
                          width_request=360, height_request=300)
         self.monitor = monitor
         self.demo = demo            # stands in for a connected iPod, for development
@@ -54,6 +54,8 @@ class Window(Adw.ApplicationWindow):
         self.songs, self.playlists, self.choices = [], [], choices.Choices()
         self._elsewhere = lambda path: False
         self.player = Player()
+        self.preview = Player()     # for listening to one song in a dialog
+        self._resume = False        # the player was paused for that
         self.new_theme = None       # chosen, but Rockbox has to restart to show it
 
         self.toasts = Adw.ToastOverlay()
@@ -108,9 +110,10 @@ class Window(Adw.ApplicationWindow):
 
         self.busy_bar = BusyBar(self.cancelled.set)
         view.add_bottom_bar(self.busy_bar)
-        self.player_bar = PlayerBar(self.player)
+        self.player_bar = PlayerBar(self.player, set_volume=self._set_volume)
         view.add_bottom_bar(self.player_bar)
-        self.player.connect("failed", lambda _player, text: self.toast(text))
+        for player in (self.player, self.preview):
+            player.connect("failed", lambda _player, text: self.toast(text))
 
         # on a narrow window the tabs are at the bottom
         self.bottom_switcher = Adw.ViewSwitcherBar(stack=self.pages)
@@ -165,7 +168,7 @@ class Window(Adw.ApplicationWindow):
         self._stop_waiting()
         self._stop_settling()
         self._job += 1
-        self.player.stop()
+        self.stop_playing()
         return False
 
     def _sync_style(self, style, *_):
@@ -339,11 +342,71 @@ class Window(Adw.ApplicationWindow):
             root, data = self.found.root, self.choices.dump()
             self.write("choices", lambda: choices.save(root, data), "Your answers weren’t saved")
 
-    def play(self, songs, start=0):
+    # ---- playing
+
+    def play(self, songs, start=0, context=""):
         if not self.player.available:
             self.toast("The parts for playing music aren’t installed")
         elif self.found:
-            self.player.play(self.found.root, songs, start)
+            self.player.play(self.found.root, songs, start, context)
+
+    def listen(self, song):
+        """Play or pause a single song in a dialog. What was playing waits until the dialog is closed."""
+        if self.preview.song and self.preview.song.path == song.path:
+            self.preview.toggle()
+        elif self.found and self.preview.available:
+            if self.player.playing:
+                self.player.toggle()
+                self._resume = True
+            self.preview.play(self.found.root, [song])
+
+    def end_preview(self):
+        self.preview.stop()
+        if self._resume and self.player.song and not self.player.playing:
+            self.player.toggle()
+        self._resume = False
+
+    def stop_playing(self):
+        self._resume = False
+        self.preview.stop()
+        self.player.stop()
+
+    def forget_playing(self, paths=None):
+        """Songs are about to be deleted or moved. paths: None for all"""
+        if paths is None:
+            self.stop_playing()
+        else:
+            self.preview.stop()
+            self.player.forget(paths)
+
+    def _set_volume(self, volume):
+        self.player.set_volume(volume)
+        self.preview.set_volume(volume)
+
+    # ---- dialogs. They cover the controls of the player, so they have their own
+
+    def page_dialog(self, title, page):
+        dialog = Adw.Dialog(title=title, content_width=640, content_height=560)
+        view = Adw.ToolbarView(content=page)
+        view.add_top_bar(Adw.HeaderBar())
+        controls = DialogPlayer(self)
+        view.add_bottom_bar(controls)
+        dialog.set_child(view)
+        dialog.connect("closed", lambda *_: controls.release())
+        return dialog
+
+    def present_alert(self, dialog):
+        controls = DialogPlayer(self, simple=True)
+        child = dialog.get_extra_child()
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
+        dialog.set_extra_child(box)
+        if child:
+            box.append(child)
+        box.append(controls)
+        # without a song to control it would only be a gap
+        box.set_visible(bool(child or self.player.song))
+        dialog.connect("closed", lambda *_: controls.release())
+        dialog.present(self)
 
     # ---- which iPod, and what state it is in
 
@@ -364,7 +427,7 @@ class Window(Adw.ApplicationWindow):
         self.interrupted = False
         self.cancelled.set()  # nothing to write to
         self.gone.set()
-        self.player.stop()
+        self.stop_playing()
         self.songs, self.playlists = [], []
         if found and self._repairing:
             self._show_busy("Repairing Your iPod…", "Keep it connected. This can take a few minutes.")
@@ -777,7 +840,7 @@ class Window(Adw.ApplicationWindow):
         partition = self.found.partition
         self._repairing = True
         self._job += 1
-        self.player.stop()
+        self.stop_playing()
         self.themes.stop_reading()
 
         def unmounted(error):
@@ -823,7 +886,7 @@ class Window(Adw.ApplicationWindow):
             return
         # stop reading, or the iPod stays in use
         self._job += 1
-        self.player.stop()
+        self.stop_playing()
         self.themes.stop_reading()
         self._settle = SETTLE if self.found.usb.rockbox_mode else 0
         self._ejecting = True

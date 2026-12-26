@@ -309,7 +309,7 @@ class ThemesPage(Adw.Bin):
                 dialog = Adw.AlertDialog(heading="Not Everything Could Be Added",
                                          body="\n".join(f"{name}: {why}" for name, why in problems))
                 dialog.add_response("close", "Close")
-                dialog.present(self.window)
+                self.window.present_alert(dialog)
 
         names = plural(len(paths), "theme", "themes") if len(paths) > 1 else os.path.basename(paths[0].rstrip("/"))
         self._work(f"Adding {names}…", task, done)
@@ -390,7 +390,7 @@ class ThemesPage(Adw.Bin):
                        lambda collection, progress: themes.clean_up(collection, folders, copy, progress),
                        lambda size: self.window.toast(f"Freed {GLib.format_size(size)}"))
         dialog.connect("response", chosen)
-        dialog.present(self.window)
+        self.window.present_alert(dialog)
 
     def _find_themes(self):
         Gtk.UriLauncher(uri=SITE + self.target).launch(self.window, None, None)

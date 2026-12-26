@@ -3,8 +3,9 @@ from gi.repository import Adw, Gdk, Gio, GLib, Gtk, Pango
 from . import library, music
 from .library import ELSEWHERE, SYNCED, TEMP, UPLOADED
 from .similar_dialog import SimilarDialog
-from .song_list import KINDS, Item, chosen, matches, sorter, tick_box, total
-from .player import clock
+from .song_list import KINDS, FilterButton, Item, chosen, sorter, tick_box, total
+from .player import DialogPlayer, clock
+from .query import parse
 from .widgets import listing, number, plural
 
 SHOWN = (("All Songs", None), ("Synced", (SYNCED, ELSEWHERE)), ("Uploaded", (UPLOADED,)), ("Temporary", (TEMP,)))
@@ -16,9 +17,10 @@ class SongsPage(Adw.Bin):
     def __init__(self, window):
         super().__init__()
         self.window = window
-        self._words = []
+        self._wanted = parse("")
         self._cells = {}        # list row -> its title cell, to mark the song that is playing
         self._asking = False
+        self._filling = False
 
         box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
         self.set_child(box)
@@ -28,9 +30,10 @@ class SongsPage(Adw.Bin):
 
         bar = Gtk.Box(spacing=6, margin_top=12, margin_bottom=6, margin_start=12, margin_end=12)
         box.append(bar)
-        self.search = Gtk.SearchEntry(hexpand=True, placeholder_text="Search title, artist, album, date, length…")
+        self.search = Gtk.SearchEntry(hexpand=True, placeholder_text="Search, or use title:, artist:, duration:…")
         self.search.connect("search-changed", self._on_search)
         bar.append(self.search)
+        bar.append(FilterButton(self.search))
         self.kinds = Gtk.DropDown(model=Gtk.StringList.new([name for name, _ in SHOWN]), tooltip_text="Which songs to show")
         self.kinds.connect("notify::selected", lambda *_: self._filter_changed())
         bar.append(self.kinds)
@@ -59,7 +62,13 @@ class SongsPage(Adw.Bin):
         self.view.connect("activate", lambda _view, position: self._play_from(position))
         self._make_columns()
         self.stack = Gtk.Stack(vexpand=True)
-        self.stack.add_named(Gtk.ScrolledWindow(child=self.view, vexpand=True), "songs")
+        table = Gtk.Overlay(child=Gtk.ScrolledWindow(child=self.view, vexpand=True))
+        # in the header of the first column, which can't have a widget of its own
+        self.every = Gtk.CheckButton(halign=Gtk.Align.START, valign=Gtk.Align.START, css_classes=["select-all"],
+                                     tooltip_text="Select All")
+        self.every.connect("toggled", self._on_every)
+        table.add_overlay(self.every)
+        self.stack.add_named(table, "songs")
         self.nothing = Adw.StatusPage(icon_name="folder-music-symbolic")
         self.stack.add_named(self.nothing, "nothing")
         box.append(self.stack)
@@ -146,12 +155,14 @@ class SongsPage(Adw.Bin):
         self.wide = [column("Album", "album", 0, label(), lambda row, i: row.get_child().set_label(i.song.album), expand=True)[0]]
         column("Length", "duration", 72, label(["numeric", "dim-label"]),
                lambda row, i: row.get_child().set_label(clock(i.song.seconds)))
-        for heading, name, width, text in (("Added", "added", 104, lambda i: i.added),
+        for heading, name, width, text in (("Type", "type", 64, lambda i: i.song.format),
+                                           ("Added", "added", 104, lambda i: i.added),
                                            ("Kind", "kind", 120, lambda i: KINDS[i.song.kind])):
             self.wide.append(column(heading, name, width, label(["numeric", "dim-label"]),
                                     lambda row, i, text=text: row.get_child().set_label(text(i)))[0])
         column("", "", 48, menu, lambda *_: None)
         self.view.sort_by_column(next(c for c in self.view.get_columns() if c.get_id() == "artist"), Gtk.SortType.ASCENDING)
+        self.view.get_sorter().connect("changed", lambda *_: self._to_top())
 
     def set_narrow(self, narrow):
         for column in self.wide:
@@ -212,19 +223,36 @@ class SongsPage(Adw.Bin):
 
     def _matches(self, item, _data):
         kinds = SHOWN[self.kinds.get_selected()][1]
-        return (not kinds or item.song.kind in kinds) and matches(item, self._words)
+        return (not kinds or item.song.kind in kinds) and self._wanted(item.fields)
 
     def _on_search(self, _entry):
-        self._words = library.same(self.search.get_text()).split()
+        self._wanted = parse(self.search.get_text())
         self._filter_changed()
 
     def _filter_changed(self):
         self.filter.changed(Gtk.FilterChange.DIFFERENT)
         self._on_selection()
+        self._to_top()
+
+    def _to_top(self):
+        def go():
+            if self.selection.get_n_items():
+                self.view.scroll_to(0, None, Gtk.ListScrollFlags.NONE, None)
+            self.view.get_vadjustment().set_value(0)
+        go()
+        GLib.idle_add(go)  # the list moves along with the row that had the focus
+
+    def _on_every(self, box):
+        if not self._filling:
+            self.selection.select_all() if box.get_active() else self.selection.unselect_all()
 
     def _on_selection(self):
         songs = chosen(self.selection)
         shown = self.selection.get_n_items()
+        self._filling = True
+        self.every.set_active(bool(songs) and len(songs) == shown)
+        self.every.set_inconsistent(0 < len(songs) < shown)
+        self._filling = False
         delete, keep, playlist = self.buttons
         delete.set_visible(bool(songs))
         playlist.set_visible(bool(songs))
@@ -232,7 +260,7 @@ class SongsPage(Adw.Bin):
         self.count.set_label(f"{number(len(songs))} selected" if songs else
                              total([self.selection.get_item(i).song for i in range(shown)]) if shown else "")
         if not shown:
-            trying = SHOWN[self.kinds.get_selected()][1] == (TEMP,) and not self._words
+            trying = SHOWN[self.kinds.get_selected()][1] == (TEMP,) and not self.search.get_text().strip()
             title, text = (("No Temporary Songs", "Drop music here to try it, apart from your other songs. Keep what you like and "
                             "delete the rest.") if trying else
                            ("No Songs", "Add some in the Upload tab.") if not self.window.songs else
@@ -255,7 +283,8 @@ class SongsPage(Adw.Bin):
     def _play_from(self, position):
         songs = [self.selection.get_item(i).song for i in range(self.selection.get_n_items())]
         if songs:
-            self.window.play(songs, position)
+            shown = SHOWN[self.kinds.get_selected()][0]
+            self.window.play(songs, position, f"Search: {self.search.get_text().strip()}" if self.search.get_text().strip() else shown)
 
     def _play_song(self, song):
         for position in range(self.selection.get_n_items()):
@@ -285,13 +314,13 @@ class SongsPage(Adw.Bin):
         dialog.set_response_appearance("go", Adw.ResponseAppearance.DESTRUCTIVE)
         dialog.set_close_response("cancel")
         dialog.connect("response", lambda _d, response: response == "go" and self.window.can_write() and run())
-        dialog.present(self.window)
+        self.window.present_alert(dialog)
 
     def _delete(self, songs, leave_out, everything=False):
         window = self.window
         root, running = window.found.root, window.found.usb.rockbox_mode
         paths = [s.path for s in songs]
-        window.player.stop() if everything else window.player.forget(paths)
+        window.forget_playing(None if everything else paths)
         remove = music.wipe if everything else music.remove
 
         def done(deleted):
@@ -332,7 +361,7 @@ class SongsPage(Adw.Bin):
             return
         root, running, known = window.found.root, window.found.usb.rockbox_mode, list(window.songs)
         paths = [s.path for s in songs]
-        window.player.forget(paths)
+        window.forget_playing(paths)
         window.work("Keeping Songs…", lambda _progress: music.keep(root, paths, known, running),
                     lambda moved: window.toast(f"Kept {plural(len(moved), 'song', 'songs')}"))
 
@@ -352,6 +381,9 @@ class SongsPage(Adw.Bin):
         add = Gtk.Button(label="Add", css_classes=["suggested-action"], sensitive=False)
         header.pack_end(add)
         view.add_top_bar(header)
+        controls = DialogPlayer(window)
+        view.add_bottom_bar(controls)
+        dialog.connect("closed", lambda *_: controls.release())
         page = Adw.PreferencesPage()
         view.set_content(page)
         new_group = Adw.PreferencesGroup(description=f"“{songs[0].title}”" if len(songs) == 1 else plural(len(songs), "song", "songs"))
@@ -419,9 +451,7 @@ class SongsPage(Adw.Bin):
 
     def _ask(self, pairs):
         self._asking = True
-        player = self.window.player
-        SimilarDialog(pairs, (lambda song: self.window.play([song])) if player.available else None,
-                      self._decided).present(self.window)
+        SimilarDialog(self.window, pairs, self._decided).present(self.window)
 
     def _decided(self, merges, apart, later):
         window = self.window
@@ -437,7 +467,7 @@ class SongsPage(Adw.Bin):
             self.show_songs()
             return
         root, running, known = window.found.root, window.found.usb.rockbox_mode, list(window.songs)
-        window.player.forget([song.path for pair in merges for song in pair])
+        window.forget_playing([song.path for pair in merges for song in pair])
 
         def merge(progress):
             results, now = [], {}
@@ -460,9 +490,8 @@ class SongsPage(Adw.Bin):
     def show_choices(self):
         """Everything that was postponed or decided about similar songs."""
         window, choices = self.window, self.window.choices
-        dialog = Adw.PreferencesDialog(title="Similar Songs", search_enabled=False)
         page = Adw.PreferencesPage()
-        dialog.add(page)
+        dialog = window.page_dialog("Similar Songs", page)
         waiting = self._pairs("postponed") + self._pairs("")
 
         def name(song):

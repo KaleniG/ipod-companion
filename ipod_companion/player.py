@@ -40,6 +40,8 @@ class Player(GObject.Object):
         self.playing = False
         self.shuffle = False
         self.repeat = "no"
+        self.context = ""       # where the songs come from
+        self.volume = 1.0
         self._unshuffled = []
         self._bin = None
 
@@ -55,6 +57,7 @@ class Player(GObject.Object):
         if not self._bin:
             self._bin = Gst.ElementFactory.make("playbin", None)
             self._bin.set_property("flags", AUDIO_ONLY)
+            self.set_volume(self.volume)
             bus = self._bin.get_bus()
             bus.add_signal_watch()
             bus.connect("message::eos", lambda *_: self._ended())
@@ -63,9 +66,10 @@ class Player(GObject.Object):
 
     # ---- what is played
 
-    def play(self, root, songs, start=0):
-        """Play some songs, beginning with one of them."""
+    def play(self, root, songs, start=0, context=""):
+        """Play some songs, beginning with one of them. context: where they come from, for the user"""
         self.root = root
+        self.context = context
         self._unshuffled = list(songs)
         self.queue = list(songs)
         self.index = start
@@ -98,6 +102,19 @@ class Player(GObject.Object):
         playbin.set_property("uri", GLib.filename_to_uri(os.path.join(self.root, self.song.path), None))
         playbin.set_state(Gst.State.PLAYING)
         self.playing = True
+        self.emit("changed")
+
+    @property
+    def several(self):
+        """Whether there is anything to go to: a single song has no next one."""
+        return len(self.queue) > 1
+
+    @property
+    def has_next(self):
+        return self.several and (self.index + 1 < len(self.queue) or self.repeat == "all")
+
+    def set_repeat(self, repeat):
+        self.repeat = repeat
         self.emit("changed")
 
     def toggle(self):
@@ -153,6 +170,8 @@ class Player(GObject.Object):
         self._unshuffled = [s for s in self._unshuffled if s.path.lower() not in paths]
         self.queue = [s for s in self.queue if s.path.lower() not in paths]
         self.index = next((i for i, s in enumerate(self.queue) if s is current), -1)
+        if current:
+            self.emit("changed")
 
     # ---- where it is
 
@@ -169,8 +188,9 @@ class Player(GObject.Object):
             self._bin.seek_simple(Gst.Format.TIME, Gst.SeekFlags.FLUSH | Gst.SeekFlags.KEY_UNIT, int(seconds * Gst.SECOND))
 
     def set_volume(self, volume):
-        if self.available:
-            self._playbin().set_property("volume", volume ** 3)  # so that the slider feels even
+        self.volume = volume
+        if self._bin:
+            self._bin.set_property("volume", volume ** 3)  # so that the slider feels even
 
 
 def _button(icon, tooltip, callback, classes=("flat", "circular")):
@@ -180,23 +200,36 @@ def _button(icon, tooltip, callback, classes=("flat", "circular")):
 
 
 class PlayerBar(Gtk.Revealer):
-    """The controls, at the bottom of the window while there is something to play."""
+    """The controls, shown while there is something to play. Only what makes sense for it: a single song has
+    no next one and can't be shuffled.
 
-    def __init__(self, player):
+    simple: never more than playing, pausing, seeking and stopping
+    unless: another player that is shown instead while it has a song
+    """
+
+    def __init__(self, player, simple=False, unless=None, set_volume=None):
         super().__init__(transition_type=Gtk.RevealerTransitionType.SLIDE_UP)
         self.player = player
+        self.simple = simple
+        self.unless = unless
+        self._narrow = False
         self._timer = 0
-        self._seeking = False
         box = Gtk.Box(spacing=6, css_classes=["player"])
         self.set_child(box)
-        box.append(_button("media-skip-backward-symbolic", "Previous Song", player.previous))
+        self.previous = _button("media-skip-backward-symbolic", "Previous Song", player.previous)
+        box.append(self.previous)
         self.toggle = _button("media-playback-pause-symbolic", "Pause", player.toggle, ("circular", "suggested-action"))
         box.append(self.toggle)
-        box.append(_button("media-skip-forward-symbolic", "Next Song", player.next))
+        self.next = _button("media-skip-forward-symbolic", "Next Song", player.next)
+        box.append(self.next)
 
         middle = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, hexpand=True, valign=Gtk.Align.CENTER, margin_start=6)
-        self.title = Gtk.Label(xalign=0, ellipsize=Pango.EllipsizeMode.END, css_classes=["caption-heading"], margin_start=6)
-        middle.append(self.title)
+        text = Gtk.Box(spacing=8, margin_start=6)
+        self.title = Gtk.Label(xalign=0, ellipsize=Pango.EllipsizeMode.END, css_classes=["caption-heading"])
+        text.append(self.title)
+        self.context = Gtk.Label(xalign=1, hexpand=True, ellipsize=Pango.EllipsizeMode.END, css_classes=["caption", "dim-label"])
+        text.append(self.context)
+        middle.append(text)
         line = Gtk.Box()
         self.at = Gtk.Label(css_classes=["caption", "numeric", "dim-label"], margin_start=6, width_chars=4, xalign=0)
         line.append(self.at)
@@ -211,45 +244,69 @@ class PlayerBar(Gtk.Revealer):
         box.append(middle)
 
         self.shuffle = Gtk.ToggleButton(icon_name="media-playlist-shuffle-symbolic", tooltip_text="Shuffle",
-                                        valign=Gtk.Align.CENTER, css_classes=["flat", "circular"])
-        self.shuffle.connect("toggled", lambda b: player.set_shuffle(b.get_active()))
+                                        valign=Gtk.Align.CENTER, css_classes=["flat", "circular"], active=player.shuffle)
+        self.shuffle.connect("toggled", lambda b: b.get_active() != player.shuffle and player.set_shuffle(b.get_active()))
         box.append(self.shuffle)
-        self.repeat = Gtk.Button(valign=Gtk.Align.CENTER, css_classes=["flat", "circular"])
-        self.repeat.connect("clicked", lambda *_: self._set_repeat(REPEAT[(REPEAT.index(player.repeat) + 1) % 3]))
+        self.repeat = _button("media-playlist-consecutive-symbolic", "Repeat", self._next_repeat)
         box.append(self.repeat)
-        self._set_repeat("no")
-        self.volume = Gtk.VolumeButton(value=1, valign=Gtk.Align.CENTER, css_classes=["flat", "circular"])
-        self.volume.connect("value-changed", lambda _b, value: player.set_volume(value))
+        self.volume = Gtk.VolumeButton(value=player.volume, valign=Gtk.Align.CENTER, css_classes=["flat", "circular"])
+        self.volume.connect("value-changed", lambda _b, value: (set_volume or player.set_volume)(value))
         box.append(self.volume)
         box.append(_button("window-close-symbolic", "Stop", player.stop))
 
-        player.connect("changed", self._on_changed)
+        self._handlers = [(p, p.connect("changed", lambda *_: self._sync())) for p in (player, unless) if p]
+        self._sync()
+
+    def release(self):
+        """It isn't shown any more."""
+        for player, handler in self._handlers:
+            player.disconnect(handler)
+        self._handlers = []
+        self._run_timer(False)
 
     def set_narrow(self, narrow):
-        for widget in (self.shuffle, self.repeat, self.volume):
-            widget.set_visible(not narrow)
+        self._narrow = narrow
+        self._sync()
 
-    def _set_repeat(self, repeat):
-        self.player.repeat = repeat
+    def _next_repeat(self):
+        choices = REPEAT if self.player.several else ("no", "one")
+        now = choices.index(self.player.repeat) if self.player.repeat in choices else 0
+        self.player.set_repeat(choices[(now + 1) % len(choices)])
+
+    def _run_timer(self, run):
+        if run and not self._timer:
+            self._timer = GLib.timeout_add(500, self._tick)
+        elif not run and self._timer:
+            GLib.source_remove(self._timer)
+            self._timer = 0
+
+    def _sync(self):
+        player, song = self.player, self.player.song
+        shown = bool(song) and not (self.unless and self.unless.song)
+        self.set_reveal_child(shown)
+        self._run_timer(shown and player.playing)
+        if not song:
+            return
+        self.title.set_label(f"{song.title} — {song.artist}" if song.artist else song.title)
+        self.context.set_label(player.context)
+        self.context.set_visible(bool(player.context) and not self._narrow)
+        self.toggle.set_icon_name("media-playback-pause-symbolic" if player.playing else "media-playback-start-symbolic")
+        self.toggle.set_tooltip_text("Pause" if player.playing else "Play")
+        several = player.several and not self.simple
+        self.previous.set_visible(several)
+        self.next.set_visible(several)
+        self.next.set_sensitive(player.has_next)
+        self.shuffle.set_visible(several and not self._narrow)
+        self.shuffle.set_active(player.shuffle)
+        self.repeat.set_visible(not self.simple and not self._narrow)
+        repeat = player.repeat if player.several or player.repeat == "one" else "no"
         icon, text = {"no": ("media-playlist-consecutive-symbolic", "Repeat: Off"),
                       "all": ("media-playlist-repeat-symbolic", "Repeat: All"),
                       "one": ("media-playlist-repeat-song-symbolic", "Repeat: This Song")}[repeat]
         self.repeat.set_icon_name(icon)
         self.repeat.set_tooltip_text(text)
-
-    def _on_changed(self, player):
-        song = player.song
-        self.set_reveal_child(bool(song))
-        if song:
-            self.title.set_label(f"{song.title} — {song.artist}" if song.artist else song.title)
-            self.toggle.set_icon_name("media-playback-pause-symbolic" if player.playing else "media-playback-start-symbolic")
-            self.toggle.set_tooltip_text("Pause" if player.playing else "Play")
-            self._tick()
-        if song and player.playing and not self._timer:
-            self._timer = GLib.timeout_add(500, self._tick)
-        elif not (song and player.playing) and self._timer:
-            GLib.source_remove(self._timer)
-            self._timer = 0
+        self.volume.set_visible(not self.simple and not self._narrow)
+        self._tick()
 
     def _tick(self):
         position, duration = self.player.position(), max(self.player.duration(), 1)
@@ -263,3 +320,41 @@ class PlayerBar(Gtk.Revealer):
         self.player.seek(max(0, min(value, self.player.duration() - 0.5)))
         self.at.set_label(clock(value))
         return False
+
+
+class DialogPlayer(Gtk.Box):
+    """The controls inside a dialog, which covers the ones of the window: for the song that is tried in the
+    dialog, or else for what was playing already."""
+
+    def __init__(self, window, simple=False):
+        super().__init__(orientation=Gtk.Orientation.VERTICAL)
+        self.bars = [PlayerBar(window.preview, simple=True), PlayerBar(window.player, simple=simple, unless=window.preview)]
+        for bar in self.bars:
+            self.append(bar)
+
+    def release(self):
+        for bar in self.bars:
+            bar.release()
+
+
+class ListenButton(Gtk.Button):
+    """Plays or pauses one song in a dialog."""
+
+    def __init__(self, window, song=None, classes=("circular",)):
+        super().__init__(valign=Gtk.Align.CENTER, css_classes=list(classes), focus_on_click=False)
+        self.window = window
+        self.song = song
+        self.connect("clicked", lambda *_: window.listen(self.song))
+        self._handler = window.preview.connect("changed", lambda *_: self.sync())
+        self.sync()
+
+    def sync(self):
+        preview = self.window.preview
+        playing = bool(self.song and preview.playing and preview.song and preview.song.path == self.song.path)
+        self.set_icon_name("media-playback-pause-symbolic" if playing else "media-playback-start-symbolic")
+        self.set_tooltip_text("Pause" if playing else "Listen")
+
+    def release(self):
+        if self._handler:
+            self.window.preview.disconnect(self._handler)
+            self._handler = 0

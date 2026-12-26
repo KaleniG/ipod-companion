@@ -315,9 +315,8 @@ class UploadPage(Adw.Bin):
 
     def _show_left_out(self):
         window, left_out = self.window, sorted(self.window.choices.left_out, key=lambda s: (s[1].casefold(), s[0].casefold()))
-        dialog = Adw.PreferencesDialog(title="Deleted Songs", search_enabled=False)
         page = Adw.PreferencesPage()
-        dialog.add(page)
+        dialog = window.page_dialog("Deleted Songs", page)
         group = Adw.PreferencesGroup(description="You deleted these from your iPod, so a sync leaves them out")
         page.add(group)
 
@@ -374,7 +373,7 @@ class UploadPage(Adw.Bin):
                 self.window.toast(f"Removed {plural(len(songs), 'song', 'songs')}")
             self.window.when_ready(lambda: self._work("Removing Songs…", lambda progress: music.remove(root, songs, running, progress), done))
         dialog.connect("response", chosen)
-        dialog.present(self.window)
+        self.window.present_alert(dialog)
 
     # ---- telling what happened
 
@@ -406,7 +405,7 @@ class UploadPage(Adw.Bin):
         dialog = Adw.AlertDialog(heading="Not Everything Was Added",
                                  extra_child=listing("\n".join(f"{name}: {why}" for name, why in result.problems)))
         dialog.add_response("close", "Close")
-        dialog.present(self.window)
+        self.window.present_alert(dialog)
 
     def _undo(self, result, setup):
         if self.window.busy or not self.found or self.setup is not setup:

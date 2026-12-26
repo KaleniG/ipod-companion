@@ -64,6 +64,7 @@ flowboxchild.plain { padding: 0; }
 
 /* songs */
 .songs > listview > row > cell { padding-top: 4px; padding-bottom: 4px; }
+.select-all { margin-left: 6px; margin-top: 3px; }
 .similar-card { padding: 14px; }
 .player, .busy-bar { padding: 8px 12px; }
 

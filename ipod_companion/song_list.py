@@ -4,7 +4,8 @@ import datetime
 from gi.repository import Adw, Gio, GObject, Gtk, Pango
 
 from .library import ELSEWHERE, SYNCED, TEMP, UPLOADED, same
-from .player import clock
+from .player import DialogPlayer, ListenButton, clock
+from .query import Fields, parse
 from .widgets import plural
 
 KINDS = {SYNCED: "Synced", ELSEWHERE: "Other computer", UPLOADED: "Uploaded", TEMP: "Temporary"}
@@ -18,17 +19,11 @@ class Item(GObject.Object):
         self.song = song
         when = datetime.datetime.fromtimestamp(song.added)
         self.added = when.strftime("%x")
-        # everything that can be searched for
-        self.text = same("  ".join((song.title, song.artist, song.album, clock(song.seconds), self.added,
-                                    when.strftime("%Y-%m-%d %d %B %Y"), KINDS[song.kind],
-                                    "synced" if song.kind == ELSEWHERE else "", song.format)))
+        self.fields = Fields(song.title, song.artist, song.album, song.seconds, song.added,
+                             KINDS[song.kind] + (" synced" if song.kind == ELSEWHERE else ""), song.format)
         self.order = {"title": same(song.title), "artist": (same(song.artist), same(song.album), song.path.lower()),
                       "album": (same(song.album), song.path.lower()), "duration": song.seconds, "added": song.added,
-                      "kind": KINDS[song.kind]}
-
-
-def matches(item, words):
-    return all(word in item.text for word in words)
+                      "type": song.format, "kind": KINDS[song.kind]}
 
 
 def sorter(name):
@@ -65,10 +60,41 @@ def chosen(selection):
     return [selection.get_item(bits.get_nth(i)).song for i in range(bits.get_size())]
 
 
+class FilterButton(Gtk.MenuButton):
+    """What can be searched for, to pick instead of typing"""
+
+    FILTERS = (("Title", 'title:"', '"'), ("Artist", 'artist:"', '"'), ("Album", 'album:"', '"'), ("Length", 'duration:"', '"'),
+               ("Date Added", 'date:"', '"'), ("Type", "type:", ""), ("Kind", "kind:", ""))
+
+    def __init__(self, entry):
+        super().__init__(icon_name="dialog-question-symbolic", tooltip_text="Search in One Field")
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2, margin_top=6, margin_bottom=6, margin_start=6, margin_end=6)
+        popover = Gtk.Popover(child=box)
+        self.set_popover(popover)
+        for label, before, after in self.FILTERS:
+            row = Gtk.Box(spacing=24)
+            row.append(Gtk.Label(label=label, xalign=0, hexpand=True))
+            row.append(Gtk.Label(label=before + ("…" if after else "") + after, css_classes=["dim-label", "monospace", "caption"]))
+            button = Gtk.Button(child=row, css_classes=["flat"])
+            button.connect("clicked", lambda *_, b=before, a=after: (popover.popdown(), self._insert(entry, b, a)))
+            box.append(button)
+        box.append(Gtk.Label(label="duration:&gt;4:00   duration:3:00..3:30\ndate:2026-07   date:&gt;2025\n-type:mp3   “several words”",
+                             use_markup=True, xalign=0, css_classes=["dim-label", "caption", "monospace"], margin_top=8,
+                             margin_start=10, margin_end=10, margin_bottom=4))
+
+    @staticmethod
+    def _insert(entry, before, after):
+        text = entry.get_text().rstrip()
+        start = f"{text} {before}" if text else before
+        entry.set_text(start + after)
+        entry.grab_focus()
+        entry.set_position(len(start))
+
+
 class PickerDialog(Adw.Dialog):
     """Pick songs out of all that are on the iPod."""
 
-    def __init__(self, songs, title, done):
+    def __init__(self, window, title, done):
         super().__init__(title=title, content_width=560, content_height=640)
         view = Adw.ToolbarView()
         self.set_child(view)
@@ -79,14 +105,20 @@ class PickerDialog(Adw.Dialog):
         header.pack_start(cancel)
         self.add_button = Gtk.Button(label="Add", css_classes=["suggested-action"], sensitive=False)
         header.pack_end(self.add_button)
-        search = Gtk.SearchEntry(placeholder_text="Search songs", margin_start=12, margin_end=12, margin_bottom=6)
-        view.add_top_bar(search)
+        line = Gtk.Box(spacing=6, margin_start=12, margin_end=12, margin_bottom=6)
+        search = Gtk.SearchEntry(placeholder_text="Search songs", hexpand=True)
+        line.append(search)
+        line.append(FilterButton(search))
+        view.add_top_bar(line)
+        controls = DialogPlayer(window)
+        view.add_bottom_bar(controls)
+        listeners = []
 
         store = Gio.ListStore.new(Item)
-        store.splice(0, 0, sorted(map(Item, songs), key=lambda i: i.order["artist"]))
+        store.splice(0, 0, sorted(map(Item, window.songs), key=lambda i: i.order["artist"]))
         picked = {}
-        words = []
-        filtering = Gtk.CustomFilter.new(lambda item, _: matches(item, words), None)
+        wanted = [parse("")]
+        filtering = Gtk.CustomFilter.new(lambda item, _: wanted[0](item.fields), None)
         selection = Gtk.NoSelection(model=Gtk.FilterListModel(model=store, filter=filtering))
         factory = Gtk.SignalListItemFactory()
 
@@ -102,6 +134,9 @@ class PickerDialog(Adw.Dialog):
             box.append(text)
             row.time = Gtk.Label(css_classes=["numeric", "dim-label"])
             box.append(row.time)
+            row.listen = ListenButton(window, classes=("flat", "circular"))
+            listeners.append(row.listen)
+            box.append(row.listen)
             row.set_child(box)
 
         def bind(_factory, row):
@@ -110,6 +145,8 @@ class PickerDialog(Adw.Dialog):
             row.about.set_label(" · ".join(x for x in (song.artist, song.album) if x))
             row.time.set_label(clock(song.seconds))
             row.tick.set_active(song.path in picked)
+            row.listen.song = song
+            row.listen.sync()
             rows[row.get_position()] = row
 
         def unbind(_factory, row):
@@ -133,7 +170,7 @@ class PickerDialog(Adw.Dialog):
         view.set_content(Gtk.ScrolledWindow(child=listing, vexpand=True))
 
         def search_changed(_entry):
-            words[:] = same(search.get_text()).split()
+            wanted[0] = parse(search.get_text())
             filtering.changed(Gtk.FilterChange.DIFFERENT)
         search.connect("search-changed", search_changed)
 
@@ -142,3 +179,10 @@ class PickerDialog(Adw.Dialog):
             done(list(picked.values()))
         self.add_button.connect("clicked", add)
         self.set_focus(search)
+
+        def closed(*_):
+            controls.release()
+            for button in listeners:
+                button.release()
+            window.end_preview()
+        self.connect("closed", closed)

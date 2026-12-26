@@ -160,7 +160,7 @@ class PlaylistsPage(Adw.Bin):
         songs = self._songs()
         found = [songs[p.lower()] for p in playlist.songs if p.lower() in songs]
         if found:
-            self.window.play(found, start)
+            self.window.play(found, start, f"Playlist: {playlist.name}")
 
     # ---- making and deleting
 
@@ -210,7 +210,7 @@ class PlaylistsPage(Adw.Bin):
                       (chosen(dialog, "create"), dialog.force_close()))
         dialog.connect("response", chosen)
         dialog.set_focus(entry)
-        dialog.present(self.window)
+        self.window.present_alert(dialog)
 
     def delete(self, chosen, everything=False):
         if not chosen or not self.window.can_write():
@@ -236,7 +236,7 @@ class PlaylistsPage(Adw.Bin):
             self.window.write(None, lambda: playlists.delete(root, files), "The playlists weren’t deleted")
             self.window.toast(f"Deleted {chosen[0].name if len(chosen) == 1 else plural(len(chosen), 'playlist', 'playlists')}")
         dialog.connect("response", answered)
-        dialog.present(self.window)
+        self.window.present_alert(dialog)
 
     # ---- changing one
 
@@ -300,7 +300,7 @@ class PlaylistsPage(Adw.Bin):
                 there = {item.song.path for item in self.songs}
                 self.songs.splice(self.songs.get_n_items(), 0, [Item(s) for s in songs if s.path not in there])
                 self._save_current()
-        PickerDialog(self.window.songs, f"Add to {self.current.name}", picked).present(self.window)
+        PickerDialog(self.window, f"Add to {self.current.name}", picked).present(self.window)
 
     def _setup_row(self, _factory, row):
         box = Gtk.Box(spacing=12, margin_top=4, margin_bottom=4)
